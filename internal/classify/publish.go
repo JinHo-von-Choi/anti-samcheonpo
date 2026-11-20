@@ -26,6 +26,15 @@ var publishFlags = map[string]map[string]bool{
 	PublishRelease: {"t": true, "title": true, "n": true, "notes": true},
 }
 
+// publishFileFlags are the options that name a file the command reads its
+// text from. glab is left out: its message options take text, not files.
+var publishFileFlags = map[string]map[string]bool{
+	PublishCommit:  {"F": true, "file": true},
+	PublishTag:     {"F": true, "file": true},
+	PublishPR:      {"F": true, "body-file": true},
+	PublishRelease: {"F": true, "notes-file": true},
+}
+
 var (
 	publishCommitRe  = regexp.MustCompile(`^git(?:\s+-[cC]\s+\S+)*\s+commit\b`)
 	publishTagRe     = regexp.MustCompile(`^git(?:\s+-[cC]\s+\S+)*\s+tag\b.*\s-(?:a|s|m|-message|-annotate)\b`)
@@ -37,7 +46,8 @@ var (
 // Published reports what a shell command publishes and the text it carries:
 // commit, tag, pull request and release messages given inline or through a
 // here-document. A push carries no text of its own; it publishes what was
-// committed before. Text in a file named by -F or --body-file is not read.
+// committed before. Text in a file named by -F, --body-file or --notes-file
+// is not read here: PublishedFiles names those files.
 func Published(cmd string) (kind, text string) {
 	outer, docs := splitHeredocs(cmd)
 	var parts []string
@@ -66,6 +76,28 @@ func Published(cmd string) (kind, text string) {
 		}
 	}
 	return kind, strings.TrimSpace(strings.Join(parts, "\n"))
+}
+
+// PublishedFiles returns the files a publishing command reads its message
+// from (git commit -F, gh pr create --body-file, gh release create
+// --notes-file), as written in the command. "-" is standard input, which a
+// here-document already supplies to Published.
+func PublishedFiles(cmd string) []string {
+	outer, _ := splitHeredocs(cmd)
+	var out []string
+	for _, st := range fp.SplitStages(outer) {
+		words := shellWords(strings.TrimSpace(st))
+		k := publishKind(words)
+		if k == PublishNone || k == PublishPush {
+			continue
+		}
+		for _, f := range flagValues(words, publishFileFlags[k]) {
+			if f = strings.Trim(f, `'"`); f != "-" && !strings.ContainsAny(f, "$`") {
+				out = append(out, f)
+			}
+		}
+	}
+	return out
 }
 
 // Pushes reports a command with a git push stage, alone or after a commit.

@@ -165,6 +165,12 @@ type Event struct {
 	// command (relative to Dir or absolute, possibly glob patterns).
 	ShellWrites  []string `json:"-"`
 	ShellPatches []string `json:"-"`
+	// PublishBody is transient: the text of the files a publishing command
+	// reads its message from, read once before the command ran (nil: not
+	// read yet). The command may delete the file once it is done with it.
+	PublishBody *string `json:"-"`
+	// PublishUnread counts the message files that could not be read.
+	PublishUnread int `json:"-"`
 }
 
 // Execution records process completion independently of tool transport output.

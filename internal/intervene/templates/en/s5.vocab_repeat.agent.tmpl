@@ -1,0 +1,5 @@
+{{if eq .kind "followup"}}[samcheonpo] Observed: counted the {{.window}} answers after a repeated-word report. The word was in {{.before}} answers before and {{.after}} after, and {{.substitutes}} other words rose.
+Evidence: event {{.evidence}}. Recorded observation.{{else}}[samcheonpo] Observed: {{if eq .variant "quote"}}"{{.term}}" is in {{.count}} of the last {{.window}} answers. This agent's answers usually use it about {{.baseline_pct}}% of the time, and the user did not use it. For example: {{.sentence}}{{else}}the last {{.window}} answers keep repeating the same wording.{{end}}
+Evidence: event {{.evidence}}. An estimate comparing the words of each answer with this agent's answers over the last 30 days.
+Cost: {{.cost_summary}}
+Contract: the goal is {{.goal}}. Write answers in words a first-time reader understands at once.{{end}}

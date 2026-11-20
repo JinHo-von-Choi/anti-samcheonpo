@@ -408,12 +408,23 @@ func Describe(v detect.Signal) string {
 		if str("kind") == "filler" {
 			return fmt.Sprintf(lang.T("문서에 지워도 되는 문장 %d개 (%s)"), num("count"), short(str("path"), 40))
 		}
+		if str("kind") == "body_file_unreadable" {
+			return fmt.Sprintf(lang.T("본문 파일 %d개를 읽지 못해 검사하지 않고 공개됨 (%s)"), num("count"), str("via"))
+		}
+		if str("kind") == "publish" && str("what") == "private" {
+			return fmt.Sprintf(lang.T("공개될 글에 이 장비의 경로·주소·이름이 든 줄 %d개 (%s)"), num("count"), str("via"))
+		}
 		if str("kind") == "publish" {
 			return fmt.Sprintf(lang.T("공개될 글에 작업 경위를 적은 문장 %d개 (%s)"), num("count"), str("via"))
 		}
 		return fmt.Sprintf(lang.T("문서·주석에 작업 경위를 적은 문장 %d개 (%s)"), num("count"), short(str("path"), 40))
 	case "s5.answer_padding":
 		return fmt.Sprintf(lang.T("답변에 결과와 관계없는 문장 %d개 (%s)"), num("count"), str("kinds"))
+	case "s5.vocab_repeat":
+		if str("kind") == "followup" {
+			return fmt.Sprintf(lang.T("반복어 보고 뒤 답변 %d개 중 %d개에 같은 낱말, 새로 늘어난 낱말 %d개 (%s)"), num("window"), num("after"), num("substitutes"), str("variant"))
+		}
+		return fmt.Sprintf(lang.T("최근 답변 %d개 중 %d개에 같은 낱말 '%s' (%s)"), num("window"), num("count"), str("term"), str("variant"))
 	case "s3.unrequested_ui_action":
 		if str("issue") == "dead_target" {
 			return fmt.Sprintf(lang.T("이동할 곳이 없는 링크 %d개 추가 (%s)"), num("count"), short(str("path"), 40))

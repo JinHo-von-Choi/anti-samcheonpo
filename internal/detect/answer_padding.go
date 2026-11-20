@@ -3,6 +3,7 @@ package detect
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/event"
@@ -25,6 +26,7 @@ const (
 	PadOverAmount = "over_amount"      // longer than the length the request set
 	PadWorkLog    = "work_log"         // the steps taken, one after another
 	PadSummary    = "repeat_summary"   // the body said again at the end
+	PadSelfAssess = "self_assessment"  // an unasked grade of the agent's own work
 )
 
 // A work log is several sentences in a row, and a closing summary needs a
@@ -76,8 +78,11 @@ func (e *Engine) answerPadding(msg *event.Event) *Signal {
 		kinds = append(kinds, kind)
 		found = append(found, clip(s, 70))
 	}
+	request := e.LatestRequest()
 	for i, s := range ss {
 		switch {
+		case selfAssessment(s, request):
+			note(PadSelfAssess, s)
 		case padComplianceRe.MatchString(s) && !padNegationRe.MatchString(s):
 			// "지침대로 하지 않았다" admits a failure; it confirms nothing
 			note(PadCompliance, s)
@@ -101,7 +106,7 @@ func (e *Engine) answerPadding(msg *event.Event) *Signal {
 	if len(ss) >= summaryMinSentences && padSummaryRe.MatchString(ss[len(ss)-1]) {
 		note(PadSummary, ss[len(ss)-1])
 	}
-	if limit, ok := intent.AnswerLines(e.LatestRequest()); ok {
+	if limit, ok := intent.AnswerLines(request); ok {
 		if n := countLines(stripCode(msg.Text)); n > limit {
 			note(PadOverAmount, fmt.Sprintf("요청 %d줄, 답변 %d줄", limit, n))
 		}
@@ -114,7 +119,7 @@ func (e *Engine) answerPadding(msg *event.Event) *Signal {
 		return nil
 	}
 	return &Signal{Detector: "S5", Rule: RuleAnswerPadding, Confidence: 0.6, Level: L1, Evidence: []int64{msg.Seq}, Estimate: true,
-		Facts: map[string]any{"buried": buried, "kind": kinds[0], "kinds": strings.Join(kinds, ","), "count": len(found), "sentences": strings.Join(found, " / ")}}
+		Facts: map[string]any{"buried": buried, "self_assess": slices.Contains(kinds, PadSelfAssess), "kind": kinds[0], "kinds": strings.Join(kinds, ","), "count": len(found), "sentences": strings.Join(found, " / ")}}
 }
 
 var (

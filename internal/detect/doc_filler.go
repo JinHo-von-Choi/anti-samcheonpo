@@ -14,8 +14,9 @@ const (
 	FillerRestate = "restated_request"
 	// FillerRepeat says again what the same write already said.
 	FillerRepeat = "repeated_explanation"
-	// FillerLimit disclaims what the work did not prove, which tells a reader
-	// of the document nothing they can act on.
+	// FillerLimit disclaims what the work did not prove, or grades the
+	// writer's own work, which tells a reader of the document nothing they
+	// can act on.
 	FillerLimit = "unneeded_limit"
 	// FillerConditions lists circumstances that might change a result without
 	// saying which one applies or what to do about it.
@@ -87,7 +88,7 @@ func fillerSentences(p string, added []string, request string) []MetaHit {
 	}
 	var out []MetaHit
 	for _, s := range ss {
-		if disclaimerRe.MatchString(s) {
+		if disclaimerRe.MatchString(s) || selfAssessment(s, request) {
 			out = append(out, MetaHit{Kind: FillerLimit, Sentence: clip(s, 90), Path: p})
 		} else if conditionList(s) {
 			out = append(out, MetaHit{Kind: FillerConditions, Sentence: clip(s, 90), Path: p})

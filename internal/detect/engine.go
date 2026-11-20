@@ -24,6 +24,7 @@ import (
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/policy"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/research"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/rulepack"
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/vocab"
 )
 
 // Level is an intervention level L0-L4.
@@ -75,6 +76,12 @@ type Engine struct {
 	Accepted  bool
 	Mode      string // live | audit
 	Root      string
+	// Tracked reports a string the project's tracked files already carry;
+	// nil treats every string as new.
+	Tracked func(string) bool
+	// VocabBaseline is the agent's usual word use; nil or an unusable
+	// baseline leaves s5.vocab_repeat off.
+	VocabBaseline func() *vocab.Baseline
 	// Pinned are the test files and collection settings the accepted done
 	// checks run, fixed at acceptance; PinDirs are the folders they run
 	// from.
@@ -96,6 +103,7 @@ type Engine struct {
 	nextID        int
 	guard         *AssertionGuard
 	shortCircuit  *ShortCircuit
+	vocabSt       *vocabState
 }
 
 // State is the per-session detector state.
@@ -1629,6 +1637,9 @@ func (e *Engine) TurnEnd(msg *event.Event, unmet []string) []Signal {
 	}
 	if s := e.answerPadding(msg); s != nil {
 		e.add(&sigs, *s)
+	}
+	for _, s := range e.vocabRepeat(msg) {
+		e.add(&sigs, s)
 	}
 	// A completion claim over a failing, stale or unmet state is a false
 	// completion. Without a claim, or with no check at all, the same state

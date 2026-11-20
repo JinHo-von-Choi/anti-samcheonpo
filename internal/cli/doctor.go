@@ -160,6 +160,7 @@ func diagnose(agent, project, exe, db string, probe func(string) string, ping fu
 		addLedgerUsage(&r, db)
 	}
 	addWatchBudget(&r)
+	addGuideFiles(&r, agent, project)
 	return r
 }
 

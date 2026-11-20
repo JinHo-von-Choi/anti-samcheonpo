@@ -20,7 +20,10 @@ func main() {
 		os.Exit(hookclient.MainAgent(os.Args[2], agent, os.Stdin, os.Stdout))
 	}
 	if err := cli.Root().Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, "samcheonpo:", err)
+		if msg := err.Error(); msg != "" {
+			// an empty error means the command already printed why
+			fmt.Fprintln(os.Stderr, "samcheonpo:", msg)
+		}
 		os.Exit(1)
 	}
 }

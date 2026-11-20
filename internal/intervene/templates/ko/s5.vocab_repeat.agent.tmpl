@@ -1,0 +1,5 @@
+{{if eq .kind "followup"}}[삼천포] 관찰: 반복어 보고 뒤 답변 {{.window}}개를 셌다. 보고 전 {{.before}}개, 뒤 {{.after}}개에 같은 낱말이 있었고 새로 늘어난 낱말은 {{.substitutes}}개다.
+근거: 이벤트 {{.evidence}}. 기록용 관찰이다.{{else}}[삼천포] 관찰: {{if eq .variant "quote"}}최근 답변 {{.window}}개 중 {{.count}}개에 '{{.term}}'이 들어갔다. 이 에이전트의 평소 답변에서는 {{.baseline_pct}}% 정도이고, 사용자는 이 말을 쓰지 않았다. 예: {{.sentence}}{{else}}최근 답변 {{.window}}개가 같은 표현을 되풀이한다.{{end}}
+근거: 이벤트 {{.evidence}}. 답변마다 쓴 낱말을 이 에이전트의 최근 30일 답변과 비교한 추정이다.
+비용: {{.cost_summary}}
+계약: 목표는 {{.goal}}이다. 답변은 처음 읽는 사람이 바로 알아듣는 말로 쓴다.{{end}}

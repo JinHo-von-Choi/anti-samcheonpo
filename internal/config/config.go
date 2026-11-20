@@ -163,6 +163,10 @@ type Detectors struct {
 	S5 struct {
 		// ReleasesPerHour bounds tag pushes, releases and publishes per hour.
 		ReleasesPerHour int `yaml:"releases_per_hour" json:"releases_per_hour"`
+		// VocabAdvice is how s5.vocab_repeat tells the agent about a
+		// repeated word: none, quote, structure, or rotate (one of the
+		// three per session, so they can be compared).
+		VocabAdvice string `yaml:"vocab_advice" json:"vocab_advice"`
 	} `yaml:"s5_release" json:"s5"`
 	S7 struct {
 		Compactions int `yaml:"compactions" json:"compactions"`
@@ -275,8 +279,11 @@ func Default() Config {
 		// compared with what the user asked for and what the record shows;
 		// raised one kind at a time after a replay evaluation
 		"s5.deliverable_missing", "s5.forbidden_action", "s5.unrequested_external", "s5.claim_contradiction",
-		"s1.known_result", "s1.duplicate_running"}
+		"s1.known_result", "s1.duplicate_running",
+		// recorded until the comparison of the ways to tell it is in
+		"s5.vocab_repeat"}
 	c.Detectors.S1.ExplicitWaitingRepeats = 3
+	c.Detectors.S5.VocabAdvice = "rotate"
 	c.Detectors.S8.StallFailures = 3
 	c.Detectors.S8.StallToolEvents = 5
 	c.Levels = Levels{NudgeCooldownEvents: 5, PauseOn: []string{"same_error_8", "budget_100", "protect_path"}, MaxStopBlocks: 2, MaxStopHolds: 2}

@@ -323,6 +323,10 @@ func newSession(id, agent, root, transcript string, db *ledger.DB, prices *cost.
 		s.censorRecoveries("session_restarted_before_effect_observation")
 	}
 	s.eng = detect.NewEngine(cfg, s.engineContract(), s.acc.State == contract.StateAccepted, "live", root, id, "")
+	s.eng.Tracked = TrackedLookup(root)
+	if f := vocabBaselineFor(s.Agent); f != nil {
+		s.eng.VocabBaseline = f
+	}
 	s.applyPins()
 	s.loadCandidatePack()
 	s.eng.FirstPrompt = s.firstPrompt

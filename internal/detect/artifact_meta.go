@@ -2,6 +2,8 @@ package detect
 
 import (
 	"fmt"
+	"io"
+	"os"
 	"sort"
 	"strings"
 
@@ -51,7 +53,7 @@ func (e *Engine) observeArtifactMeta(ev *event.Event, sigs *[]Signal) {
 					kept = append(kept, h)
 				}
 			}
-			hits := MetaSentences(SharedText(pf.Path, pf.Added))
+			hits := e.publicHits(SharedText(pf.Path, pf.Added))
 			for i := range hits {
 				hits[i].Path = pf.Path
 			}
@@ -70,12 +72,17 @@ func (e *Engine) observeArtifactMeta(ev *event.Event, sigs *[]Signal) {
 			}
 		}
 	case ev.Tool == event.ToolShell && ev.ExitCode != nil && *ev.ExitCode == 0 && !ev.Background:
-		kind, text := classify.Published(cmdOf(ev))
+		kind, text := e.publishedText(ev)
+		if ev.PublishUnread > 0 {
+			// recorded, not told: the published text went out unjudged
+			e.add(sigs, Signal{Detector: "S5", Rule: RuleArtifactMeta, Confidence: 0.5, Level: L0, Evidence: []int64{ev.Seq},
+				Facts: map[string]any{"kind": "body_file_unreadable", "via": kind, "count": ev.PublishUnread}})
+		}
 		switch kind {
 		case classify.PublishCommit:
 			// the documents' sentences were committed with it, or at least
 			// judged at this commit: from here on they wait for the push
-			hits := MetaSentences(text)
+			hits := e.publicHits(text)
 			for _, p := range sortedKeys(m.docs) {
 				hits = append(hits, m.docs[p]...)
 			}
@@ -101,11 +108,11 @@ func (e *Engine) publishCheck(ev *event.Event, live bool) *Signal {
 	if ev.Tool != event.ToolShell {
 		return nil
 	}
-	kind, text := classify.Published(cmdOf(ev))
+	kind, text := e.publishedText(ev)
 	if kind == classify.PublishNone {
 		return nil
 	}
-	hits := MetaSentences(text)
+	hits := e.publicHits(text)
 	m := e.meta()
 	if kind == classify.PublishCommit || kind == classify.PublishPush {
 		for _, p := range sortedKeys(m.docs) {
@@ -125,6 +132,62 @@ func (e *Engine) publishCheck(ev *event.Event, live bool) *Signal {
 		facts["blocked"] = true
 	}
 	return &Signal{Detector: "S5", Rule: RuleArtifactMeta, Confidence: 0.75, Level: L1, Evidence: []int64{ev.Seq}, Facts: facts}
+}
+
+// maxBodyFile caps the message file a publishing command names.
+const maxBodyFile = 64 << 10
+
+// publishedText is what a publishing command publishes: its inline and
+// here-document text and, in a live session, the files it reads its message
+// from. An audit replays a past command whose file may since have changed,
+// so it reads none.
+func (e *Engine) publishedText(ev *event.Event) (string, string) {
+	kind, text := classify.Published(cmdOf(ev))
+	if kind == classify.PublishNone || kind == classify.PublishPush || e.Mode != "live" {
+		return kind, text
+	}
+	if ev.PublishBody == nil {
+		var parts []string
+		for _, f := range classify.PublishedFiles(cmdOf(ev)) {
+			abs := e.shellAbs(ev, f)
+			fi, err := os.Stat(abs)
+			if err != nil || !fi.Mode().IsRegular() {
+				ev.PublishUnread++ // nothing to judge, and nothing is held
+				continue
+			}
+			b, err := readHead(abs, maxBodyFile)
+			if err != nil {
+				ev.PublishUnread++
+				continue
+			}
+			parts = append(parts, string(b))
+		}
+		body := strings.Join(parts, "\n")
+		ev.PublishBody = &body
+	}
+	if *ev.PublishBody != "" {
+		text = strings.TrimSpace(text + "\n" + *ev.PublishBody)
+	}
+	return kind, text
+}
+
+func readHead(p string, n int64) ([]byte, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, n))
+}
+
+// PublicHits is publicHits for a message judged outside a session, such as
+// a commit-msg hook.
+func (e *Engine) PublicHits(text string) []MetaHit { return e.publicHits(text) }
+
+// publicHits are the sentences of a published message a reader should not
+// get: talk about the work, and private details of the writer's machine.
+func (e *Engine) publicHits(text string) []MetaHit {
+	return append(MetaSentences(text), e.PrivateDetails(text)...)
 }
 
 // MetaCandidates renders hits for a message: where each sentence is and what
@@ -166,6 +229,16 @@ func metaFacts(hits []MetaHit, facts map[string]any) map[string]any {
 	facts["hits"] = hits
 	facts["candidates"] = MetaCandidates(hits, nil)
 	facts["meta_kinds"] = strings.Join(sortedKeys(kinds), ",")
+	// what the sentences carry, for the message: talk about the work, a
+	// private detail of the machine, or both
+	switch {
+	case kinds[MetaPrivate] && len(kinds) == 1:
+		facts["what"] = "private"
+	case kinds[MetaPrivate]:
+		facts["what"] = "both"
+	default:
+		facts["what"] = "meta"
+	}
 	return facts
 }
 

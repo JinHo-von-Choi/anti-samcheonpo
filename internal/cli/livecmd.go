@@ -26,7 +26,7 @@ import (
 )
 
 func liveCommands() []*cobra.Command {
-	return []*cobra.Command{daemonCmd(), hookCmd(), statuslineCmd(), slashCmd(), installCmd(), uninstallCmd(), pluginsCmd(), benchHookCmd(), doctorCmd()}
+	return []*cobra.Command{daemonCmd(), hookCmd(), statuslineCmd(), slashCmd(), installCmd(), uninstallCmd(), pluginsCmd(), benchHookCmd(), doctorCmd(), lintMessageCmd()}
 }
 
 func daemonCmd() *cobra.Command {
@@ -168,8 +168,14 @@ func installCmd() *cobra.Command {
 				return install.InstallHermes(exe, install.HermesPluginDir(), func(s string) { fmt.Fprintln(cmd.OutOrStdout(), s) })
 			case "openclaw":
 				return install.InstallOpenclaw(exe, func(s string) { fmt.Fprintln(cmd.OutOrStdout(), s) })
+			case "git":
+				wd, err := os.Getwd()
+				if err != nil {
+					return err
+				}
+				return install.InstallGitHook(exe, wd, func(s string) { fmt.Fprintln(cmd.OutOrStdout(), s) })
 			default:
-				return fmt.Errorf("%s", lang.T("지원하는 에이전트: claude, codex, mcode, opencode, agy, hermes, openclaw, copilot, cursor"))
+				return fmt.Errorf("%s", lang.T("지원하는 에이전트: claude, codex, mcode, opencode, agy, hermes, openclaw, copilot, cursor, git"))
 			}
 			if settings == "" {
 				settings = install.DefaultSettings()
@@ -178,7 +184,7 @@ func installCmd() *cobra.Command {
 			return install.Install(install.Options{Binary: exe, SettingsPath: settings, UsePluginCLI: !noCLI, Out: func(s string) { fmt.Fprintln(w, s) }})
 		},
 	}
-	c.Flags().StringVar(&agent, "agent", "claude", lang.T("대상 에이전트 (claude, codex, mcode, opencode, agy, hermes, openclaw, copilot, cursor)"))
+	c.Flags().StringVar(&agent, "agent", "claude", lang.T("대상 에이전트 (claude, codex, mcode, opencode, agy, hermes, openclaw, copilot, cursor, git: 현재 저장소의 commit-msg 훅)"))
 	c.Flags().StringVar(&settings, "settings", "", lang.T("Claude Code settings.json 경로"))
 	c.Flags().StringVar(&hooksFile, "hooks-file", "", lang.T("Codex/mcode/Cursor hooks.json 경로 (기본 ~/.codex/hooks.json, ~/.minimax/hooks.json, ~/.cursor/hooks.json)"))
 	c.Flags().BoolVar(&noCLI, "no-plugin-cli", false, lang.T("claude plugin 명령으로 등록하지 않는다"))
@@ -212,8 +218,14 @@ func uninstallCmd() *cobra.Command {
 				return install.UninstallHermes(say)
 			case "openclaw":
 				return install.UninstallOpenclaw(say)
+			case "git":
+				wd, err := os.Getwd()
+				if err != nil {
+					return err
+				}
+				return install.UninstallGitHook(wd, say)
 			}
-			return fmt.Errorf("%s", lang.T("지원하는 에이전트: claude, codex, mcode, opencode, agy, hermes, openclaw, copilot, cursor"))
+			return fmt.Errorf("%s", lang.T("지원하는 에이전트: claude, codex, mcode, opencode, agy, hermes, openclaw, copilot, cursor, git"))
 		},
 	}
 	c.Flags().StringVar(&agent, "agent", "claude", lang.T("대상 에이전트"))

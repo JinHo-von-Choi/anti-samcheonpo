@@ -59,6 +59,7 @@ var causeByRule = map[string]Cause{
 	"s5.flake_masking":             Code,
 	"s5.artifact_meta":             Writing,
 	"s5.answer_padding":            Writing,
+	"s5.vocab_repeat":              Writing,
 	"s3.unrequested_ui_action":     Scope,
 	"s8.leftover_process":          Process,
 	"s8.host_resource":             Environment,
