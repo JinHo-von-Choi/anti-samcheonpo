@@ -383,7 +383,8 @@ func Load(projectDir string) (Config, string, error) {
 				return c, "", fmt.Errorf("%s: %w", p, err)
 			}
 			for _, rule := range []string{"s1.explicit_waiting", "s8.progress_stall", "s2.behavior_loop", "s4.research_repeat", "s1.delegation_loop", "s1.linked_loop", "s3.requirement_substitution", "s3.repeated_permission", "s5.partial_done", "s5.short_circuit",
-				"s5.test_edit_to_pass", "s5.subject_mocked", "s5.test_special_case", "s5.snapshot_regenerated"} {
+				"s5.test_edit_to_pass", "s5.subject_mocked", "s5.test_special_case", "s5.snapshot_regenerated",
+				"s5.deliverable_missing", "s5.forbidden_action", "s5.unrequested_external", "s5.claim_contradiction", "s1.known_result", "s1.duplicate_running", "s5.vocab_repeat"} {
 				if slices.Contains(c.Rollout.RecommendRules, rule) {
 					if declared.Rollout.ShadowRules == nil {
 						c.Rollout.ShadowRules = slices.DeleteFunc(c.Rollout.ShadowRules, func(r string) bool { return r == rule })

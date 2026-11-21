@@ -82,7 +82,7 @@ func TestProjectCanAddButNotRemoveShadowRules(t *testing.T) {
 func TestReliabilityShadowRequiresUserOptIn(t *testing.T) {
 	home, project := t.TempDir(), t.TempDir()
 	t.Setenv("SAMCHEONPO_HOME", home)
-	rules := []string{"s1.explicit_waiting", "s8.progress_stall"}
+	rules := []string{"s1.explicit_waiting", "s8.progress_stall", "s5.vocab_repeat", "s5.deliverable_missing", "s5.forbidden_action", "s5.unrequested_external", "s5.claim_contradiction", "s1.known_result", "s1.duplicate_running"}
 	cfg, _, err := Load(project)
 	if err != nil {
 		t.Fatal(err)
