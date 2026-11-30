@@ -6,6 +6,8 @@ import (
 
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/event"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/ledger"
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/procscan"
+	"os/exec"
 )
 
 // observeOnce gives the session one observed event, the way a hook does.
@@ -117,5 +119,43 @@ func TestReapIdleSessionsKeepsActiveSession(t *testing.T) {
 	d.mu.Unlock()
 	if !held {
 		t.Fatal("active session was released")
+	}
+}
+
+// A session whose agent process ended without SessionEnd is closed at the
+// next sweep, not after the idle limit; one whose agent still runs stays.
+func TestReapClosesSessionsOfEndedAgents(t *testing.T) {
+	s, d := reliabilitySession(t)
+	agent := exec.Command("sleep", "30")
+	if err := agent.Start(); err != nil {
+		t.Skip(err)
+	}
+	start, ok := procscan.StartOf(agent.Process.Pid)
+	if !ok {
+		agent.Process.Kill()
+		t.Skip("process start times are not readable here")
+	}
+	s.mu.Lock()
+	s.hostProc, s.hostStart = agent.Process.Pid, start
+	s.lastActive = time.Now().Add(-time.Minute)
+	s.mu.Unlock()
+	d.reapIdleSessions()
+	d.mu.Lock()
+	_, held := d.sessions[s.ID]
+	d.mu.Unlock()
+	if !held {
+		t.Fatal("a session whose agent still runs was closed")
+	}
+	agent.Process.Kill()
+	agent.Wait()
+	d.reapIdleSessions()
+	d.mu.Lock()
+	_, held = d.sessions[s.ID]
+	d.mu.Unlock()
+	if held {
+		t.Fatal("the session of an ended agent is still held")
+	}
+	if o, err := s.db.Observation(s.ID); err != nil || o.CloseReason != ledger.ObservationHostExited {
+		t.Fatalf("close reason %q, %v", o.CloseReason, err)
 	}
 }

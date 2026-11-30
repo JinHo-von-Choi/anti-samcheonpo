@@ -24,6 +24,10 @@ type Baseline struct {
 	Built   time.Time      `json:"built"`
 	Answers int            `json:"answers"`
 	DF      map[string]int `json:"df"` // answers containing the word
+	// Phrases are word pairs the answers use far more than the user's own
+	// long messages; UserMsgs is how many of those messages were read.
+	Phrases  []Phrase `json:"phrases,omitempty"`
+	UserMsgs int      `json:"user_msgs,omitempty"`
 }
 
 // Rate is the share of answers that use a word. An unseen word gets half an

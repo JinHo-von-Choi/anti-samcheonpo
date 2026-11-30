@@ -252,6 +252,14 @@ func (d *Daemon) dispatch(agent, name string, in HookInput) (json.RawMessage, *S
 	}
 	s.mu.Lock()
 	s.lastActive = time.Now()
+	if s.hostProc == 0 && in.PeerPID > 0 {
+		// once per session: a hook runs under the agent for its whole life
+		if host := procscan.HostPID(in.PeerPID); host > 0 {
+			if start, ok := procscan.StartOf(host); ok {
+				s.hostProc, s.hostStart = host, start
+			}
+		}
+	}
 	s.mu.Unlock()
 	if name != "SessionEnd" {
 		go s.pollUsage()
@@ -464,10 +472,17 @@ func (s *Session) onPrompt(in HookInput) json.RawMessage {
 		s.recordStorageError(s.recordIntent(change, intentSource(s, ev)))
 	}
 	card := s.goalCard(change.Goal)
+	scope := ""
+	if !ev.Forced {
+		scope = strings.TrimSpace(s.scopeLine(in.Prompt) + "\n" + s.statusPromptLine(in.Prompt))
+	}
 	s.mu.Unlock()
 	s.enqueue(ev, 0)
 	nudge, user := s.takePendingFor("UserPromptSubmit", in.Ack)
 	var ctx []string
+	if scope != "" {
+		ctx = append(ctx, scope)
+	}
 	// Observation-only by default: ask for a draft only when the user turned
 	// drafts on or already keeps a contract file.
 	if s.Cfg.Rollout.Mode != "shadow" && needDraft && change.Kind != intent.Ignored && (s.Cfg.Contract.Draft == "on" || s.c != nil) {
@@ -573,6 +588,9 @@ func (s *Session) flushAwaiting(stale func(id string, ev *event.Event) bool) []*
 		delete(s.shellBefore, id)
 		s.releaseHeavy(id, false)
 		s.eng.ForgetAllowed(id)
+		if ev.Category == event.CatVerify {
+			s.lastUnfinishedVerify = max(s.lastUnfinishedVerify, ev.Seq)
+		}
 		x := -1
 		ev.ExitCode = &x
 		if s.Agent == "cursor" {
@@ -627,6 +645,7 @@ func (s *Session) onPreToolOnce(in HookInput) json.RawMessage {
 	deadline := preDeadline(in.Deadline)
 	s.mu.Lock()
 	s.loadContract()
+	s.noteTodos(in)
 	ev := s.buildTool(in)
 	if ev.Tool == event.ToolShell && userOnlyCommand(ev.Cmd) && (s.Agent != "cursor" || s.caps.BlockPre) {
 		// refused whatever the rollout stage: this protects the user's own
@@ -728,6 +747,12 @@ func (s *Session) onPreToolOnce(in HookInput) json.RawMessage {
 	if !deny {
 		if pre := s.outcomePre(ev); pre != nil {
 			deny, sig = true, pre
+		}
+	}
+	if !deny {
+		if v := s.reproachRevertPre(ev); v != nil {
+			// advice for the next answer; the call itself goes ahead
+			s.deliver(s.eng.Emit(ev, []detect.Signal{*v}))
 		}
 	}
 	if !deny {
@@ -1162,10 +1187,13 @@ func (s *Session) onStop(in HookInput) json.RawMessage {
 	s.mu.Unlock()
 	s.enqueue(msg, time.Second)
 	s.mu.Lock()
+	s.forgetVanished()
 	sigs := s.eng.TurnEnd(msg, unmet)
 	alreadyFalse := slices.ContainsFunc(sigs, func(v detect.Signal) bool { return v.Rule == detect.RuleFalseDone })
-	sigs = append(sigs, s.eng.Emit(msg, append(s.outcomeAtStop(msg, alreadyFalse), s.correctionsAtStop(msg)...))...)
+	gated := alreadyFalse || slices.ContainsFunc(sigs, func(v detect.Signal) bool { return v.Rule == detect.RuleAbandonedVerification })
+	sigs = append(sigs, s.eng.Emit(msg, append(s.outcomeAtStop(msg, alreadyFalse, gated), s.correctionsAtStop(msg)...))...)
 	s.settleCompletion(sigs)
+	s.noteStopJudged(sigs)
 	hold := s.stopHold(sigs, unmet, shadow, stopChecks)
 	if hold == nil && !shadow && len(unmet) == 0 {
 		hold = s.outcomeHold(sigs, in.StopHookActive)
@@ -1177,6 +1205,9 @@ func (s *Session) onStop(in HookInput) json.RawMessage {
 	if hold == nil && !shadow && s.caps.BlockStop && s.Cfg.Quality.Enabled {
 		if language = s.languageGate(sigs); language != nil {
 			sigs = slices.DeleteFunc(sigs, func(v detect.Signal) bool { return v.Rule == RuleAnswerLanguage })
+		} else if language = s.statusGate(sigs, in.StopHookActive); language != nil {
+			held := language.Rule
+			sigs = slices.DeleteFunc(sigs, func(v detect.Signal) bool { return v.Rule == held })
 		}
 	}
 	s.deliver(sigs)
@@ -1238,6 +1269,10 @@ func (s *Session) onStop(in HookInput) json.RawMessage {
 		user = strings.TrimSpace(user + fmt.Sprintf(s.pick("\nAI가 끝났다고 했지만 완료 조건 %d개 중 %d개가 실패한 상태입니다.", "\nThe AI said it was finished, but %[2]d of %[1]d completion criteria are failing."), total, total-met))
 	}
 	s.mu.Lock()
+	if line := s.statusLine(); line != "" && s.caps.UserMessage && s.Cfg.Rollout.Mode != "shadow" {
+		// the record's state, next to whatever the answer said about it
+		user = strings.TrimSpace(user + "\n" + line)
+	}
 	notice := s.stopNotice
 	if s.stopNotice != "" {
 		if s.caps.UserMessage {

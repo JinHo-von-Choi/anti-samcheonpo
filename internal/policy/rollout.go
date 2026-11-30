@@ -32,7 +32,8 @@ func RolloutRoute(mode, rule string, evidence map[string]string) string {
 
 // AdviceOnly rules cannot block, even with an operator evaluation digest.
 func AdviceOnly(rule string) bool {
-	return rulepack.IsLearned(rule) || rule == "s3.drift" || rule == "s1.explicit_waiting" || rule == "s8.progress_stall" || rule == "s2.behavior_loop" || rule == "s4.research_repeat" || rule == "s1.delegation_loop" || rule == "s1.linked_loop" || rule == "s5.partial_done" || rule == "s3.requirement_substitution" || rule == "s3.repeated_permission" || rule == "s1.verify_streak" || rule == "s8.host_resource" || rule == "s5.flake_masking" || rule == "s1.revert_reverify" || rule == "s8.leftover_process" || rule == "s5.answer_padding" || rule == "s5.vocab_repeat" || rule == "s3.unrequested_ui_action" || rule == "s8.job_overrun"
+	return rulepack.IsLearned(rule) || rule == "s3.drift" || rule == "s1.explicit_waiting" || rule == "s8.progress_stall" || rule == "s2.behavior_loop" || rule == "s4.research_repeat" || rule == "s1.delegation_loop" || rule == "s1.linked_loop" || rule == "s5.partial_done" || rule == "s3.requirement_substitution" || rule == "s3.repeated_permission" || rule == "s1.verify_streak" || rule == "s8.host_resource" || rule == "s5.flake_masking" || rule == "s1.revert_reverify" || rule == "s8.leftover_process" || rule == "s5.answer_padding" || rule == "s5.vocab_repeat" || rule == "s3.unrequested_ui_action" || rule == "s8.job_overrun" ||
+		rule == "s5.claim_unfinished" || rule == "s5.permission_stall" || rule == "s5.reproach_revert" || rule == "s5.stop_with_work_left" || rule == "s5.vague_status"
 }
 
 // ExplicitGuardrail reports rules that enforce a limit the user set: a

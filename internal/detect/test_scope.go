@@ -55,7 +55,10 @@ func (e *Engine) fullCheck(ev *event.Event) bool {
 	if ev.Tool != event.ToolShell {
 		return false
 	}
-	for _, stage := range fp.SplitStages(ev.CmdNorm) {
+	// a here-document body is text handed to a program (a file, a script),
+	// not a command the shell runs: a document that names a gate does not
+	// run it
+	for _, stage := range fp.SplitStages(classify.OuterCommand(ev.CmdNorm)) {
 		stage = strings.TrimLeft(stage, "( ")
 		if word, _, _ := strings.Cut(stage, " "); mentionOnly[word] {
 			continue

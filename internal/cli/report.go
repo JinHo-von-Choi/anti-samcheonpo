@@ -68,7 +68,7 @@ func reportCmd() *cobra.Command {
 				return err
 			}
 			labels := map[string]string{"legacy_unknown": lang.T("기존 기록·종료 확인 불가"), "open": lang.T("관측 중"), "session_end": lang.T("실제 종료 확인"),
-				"daemon_shutdown": lang.T("데몬 관측 종료"), "daemon_lost": lang.T("데몬 손실로 관측 중단"), "idle_timeout": lang.T("무활동으로 관측 중단"), "audit_snapshot": lang.T("감사 스냅샷")}
+				"daemon_shutdown": lang.T("데몬 관측 종료"), "daemon_lost": lang.T("데몬 손실로 관측 중단"), "idle_timeout": lang.T("무활동으로 관측 중단"), "host_exited": lang.T("에이전트 프로세스 종료로 관측 종료"), "audit_snapshot": lang.T("감사 스냅샷")}
 			label := labels[reason]
 			if label == "" {
 				label = lang.T("종료 사유 미확인")

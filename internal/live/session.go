@@ -38,6 +38,7 @@ import (
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/patch"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/policy"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/procgroup"
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/procscan"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/receipt"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/recovery"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/rulepack"
@@ -77,7 +78,11 @@ type Session struct {
 	// outcomeHeld are the outcome verdicts that already held a turn end.
 	book            alignment.Book
 	lastRequestText string
-	outcomeHeld     []string
+	// lastUnfinishedVerify is the last check whose result never arrived:
+	// a call flushed without a post-tool hook, or a background run closed
+	// without its result. The event itself no longer says it was a check.
+	lastUnfinishedVerify int64
+	outcomeHeld          []string
 	// passes are the last passes of each check; corrections are the
 	// project's candidate and approved correction rules.
 	passes      map[string]passMark
@@ -93,6 +98,9 @@ type Session struct {
 	jobStop    *detect.Signal
 	// languageHeld is the request whose English answer was sent back
 	languageHeld int64
+	// statusHeld is the request (userPrompts) whose status answer was sent
+	// back once.
+	statusHeld int
 	// shadowNoted are the marks a recorded-only rule already recorded
 	shadowNoted                 map[string]bool
 	task                        *intent.Task
@@ -129,28 +137,33 @@ type Session struct {
 	judgeLowRisk atomic.Uint64
 	// preLate counts pre-tool decisions that could not finish inside the
 	// hook client's deadline; such a block may never have reached the agent.
-	preLate         atomic.Uint64
-	workerDone      chan struct{}
-	storageErr      error
-	finalized       bool
-	receiptPath     string
-	queue           chan *job
-	byTool          map[string]*event.Event
-	cursorMu        sync.Mutex
-	cursorPre       map[string]json.RawMessage
-	cursorPosted    map[string]int
-	cursorInputs    map[string]json.RawMessage
-	copilotMu       sync.Mutex
-	copilotPre      []copilotPending
-	copilotPosted   map[string]int
-	copilotSeq      int
-	background      map[string]*backgroundRun // background shell calls by task id, until their result
-	host            hostSeen                  // check time and host advice given
-	leftoverSeen    map[string]bool           // the leftover processes already told
-	trimDone        map[string]int            // documents already sent to the delete-only pass, with the request count
-	trimThrough     int64                     // the last event the delete-only pass looked at
-	labelHinted     bool                      // the session's user has been shown how to mark a warning
-	hostPID         int                       // the agent's own process at the last turn end (0: unknown)
+	preLate       atomic.Uint64
+	workerDone    chan struct{}
+	storageErr    error
+	finalized     bool
+	receiptPath   string
+	queue         chan *job
+	byTool        map[string]*event.Event
+	cursorMu      sync.Mutex
+	cursorPre     map[string]json.RawMessage
+	cursorPosted  map[string]int
+	cursorInputs  map[string]json.RawMessage
+	copilotMu     sync.Mutex
+	copilotPre    []copilotPending
+	copilotPosted map[string]int
+	copilotSeq    int
+	background    map[string]*backgroundRun // background shell calls by task id, until their result
+	host          hostSeen                  // check time and host advice given
+	leftoverSeen  map[string]bool           // the leftover processes already told
+	trimDone      map[string]int            // documents already sent to the delete-only pass, with the request count
+	trimThrough   int64                     // the last event the delete-only pass looked at
+	labelHinted   bool                      // the session's user has been shown how to mark a warning
+	hostPID       int                       // the agent's own process at the last turn end (0: unknown)
+	// hostProc and hostStart name the agent process the session's hooks
+	// first ran under, by its ID and start time; 0 when it is not known.
+	// The daemon closes the session soon after that process ends.
+	hostProc        int
+	hostStart       int64
 	codexPosted     map[string]bool
 	msgEvents       map[string]*event.Event // message id -> event holding tool-less usage
 	caps            adapter.Caps
@@ -183,10 +196,28 @@ type Session struct {
 	stopHolds     int             // holds since the work last changed
 	stopHoldWrite int64           // the production write those holds answered
 	stopPassOnce  bool            // the user let the next held turn end through
-	stopNotice    string          // why a held turn end was let through, for the user
-	holdReason    string          // the last stop hold reason, until a prompt echoes it
-	lastResultAt  time.Time       // the latest post-tool result
-	preWrites     sync.WaitGroup  // pre-tool verdicts stored after the answer
+	// tamperedAfterHold is set when a test-weakening verdict came after a
+	// hold of the same work: holding again pushes toward more of it.
+	tamperedAfterHold bool
+	// revertAsked is set when the latest request asks for an undo or a
+	// removal; computed from the message, which is not kept.
+	revertAsked bool
+	// todos is the latest to-do list the agent set, during request
+	// todoRequest.
+	// stopJudged are the turn-end rules judged at the last turn end;
+	// demoted are those the user then contradicted, told no more this
+	// session.
+	stopJudged map[string]bool
+	demoted    map[string]bool
+	// demotionNote tells the user once which rules the project's replies
+	// turned to recorded only.
+	demotionNote []string
+	todos        []todoItem
+	todoRequest  int
+	stopNotice   string         // why a held turn end was let through, for the user
+	holdReason   string         // the last stop hold reason, until a prompt echoes it
+	lastResultAt time.Time      // the latest post-tool result
+	preWrites    sync.WaitGroup // pre-tool verdicts stored after the answer
 	// advised holds escalation keys (revision, rule, pattern, target) whose
 	// advice reached the agent; released holds rules the user marked as false
 	// positives. Both drive policy.Escalate.
@@ -295,6 +326,7 @@ func newSession(id, agent, root, transcript string, db *ledger.DB, prices *cost.
 	s.ws = NewWorkspace(root)
 	s.runner = &Runner{Root: root, WS: s.ws, Timeout: time.Duration(cfg.Checkpoint.TimeoutSec) * time.Second, Busy: s.shellBusy, Contended: s.heavyBusy, Hold: s.holdCheckpoint}
 	s.loadContract()
+	s.loadDemotions()
 	if err := s.restoreIntent(); err != nil {
 		s.ws.Close()
 		return nil, err
@@ -756,6 +788,9 @@ func (s *Session) deliver(sigs []detect.Signal) {
 			}
 		}
 		s.persistVerdict(v)
+		if s.stopHolds > 0 && slices.Contains(tamperRules, v.Rule) {
+			s.tamperedAfterHold = true
+		}
 		if v.Suppressed {
 			s.recordDecision(v, "cooldown")
 		}
@@ -769,7 +804,7 @@ func (s *Session) deliver(sigs []detect.Signal) {
 			s.recordDecision(v, "low_judged_precision")
 		}
 		cp := v
-		if (s.Cfg.Rollout.Mode == "shadow" || slices.Contains(s.Cfg.Rollout.ShadowRules, v.Rule) || rulepack.IsLearned(v.Rule) && !slices.Contains(s.Cfg.Rollout.RecommendRules, v.Rule)) && !policy.ExplicitGuardrail(v.Rule) {
+		if (s.Cfg.Rollout.Mode == "shadow" || slices.Contains(s.Cfg.Rollout.ShadowRules, v.Rule) || s.demoted[v.Rule] || rulepack.IsLearned(v.Rule) && !slices.Contains(s.Cfg.Rollout.RecommendRules, v.Rule)) && !policy.ExplicitGuardrail(v.Rule) {
 			if !policy.AdviceOnly(v.Rule) {
 				s.lastPrimary = &cp
 			}
@@ -1373,6 +1408,18 @@ func (s *Session) CloseObservation() (string, error) {
 // held on to the host without saying anything, and the record says so.
 func (s *Session) ReapObservation() (string, error) {
 	return s.finalize(ledger.ObservationIdleTimeout)
+}
+
+// CloseExited ends the observation of a session whose agent process ended
+// without a SessionEnd: a headless run that exits, a terminal closed.
+func (s *Session) CloseExited() (string, error) {
+	return s.finalize(ledger.ObservationHostExited)
+}
+
+// hostGone reports a session whose agent process is known and has ended.
+// Called with s.mu held.
+func (s *Session) hostGone() bool {
+	return s.hostProc > 0 && procscan.Gone(s.hostProc, s.hostStart)
 }
 
 // analyzeSession computes the analysis of the session so far.

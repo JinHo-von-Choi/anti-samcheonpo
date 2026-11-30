@@ -30,6 +30,8 @@ func (s *Session) noteRequest(ev *event.Event) {
 	s.requestSeqs = append(s.requestSeqs, ev.Seq)
 	s.userPrompts++
 	s.noteOutcomeRequest(ev)
+	s.revertAsked = revertAskRe.MatchString(ev.Text)
+	s.noteStopReply(ev.Text)
 	var sc *scolding
 	if r := reproach.Detect(ev.Text); r.Scolding {
 		sc = &scolding{seq: ev.Seq, start: start, themes: r.Themes, hash: r.Hash}

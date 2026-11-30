@@ -20,8 +20,11 @@ const (
 	FailCommandMissing = "command_missing"
 	FailNotExecutable  = "not_executable"
 	FailDiskFull       = "disk_full"
-	FailTransient      = "transient"
-	FailFixable        = "fixable_import"
+	// FailHostLimit is a host resource limit the code cannot raise: file
+	// watch instances, open files, processes.
+	FailHostLimit = "host_limit"
+	FailTransient = "transient"
+	FailFixable   = "fixable_import"
 	// FailUITiming is a browser test that acted or asserted before the page
 	// reached the state it waits for. The fix is in the code (wait for the
 	// state); a rerun of the same code may pass or fail by timing alone.
@@ -46,7 +49,7 @@ func (f Fault) External() bool { return External(f.Class) }
 // External reports whether a class needs an action outside the code.
 func External(class string) bool {
 	switch class {
-	case FailUnresolved, FailServiceDown, FailDependency, FailPermission, FailPortInUse, FailAuth, FailCommandMissing, FailNotExecutable, FailDiskFull:
+	case FailUnresolved, FailServiceDown, FailDependency, FailPermission, FailPortInUse, FailAuth, FailCommandMissing, FailNotExecutable, FailDiskFull, FailHostLimit:
 		return true
 	}
 	return false
@@ -94,6 +97,9 @@ var signals = []textSignal{
 		phrases: []string{"connection refused"}, codes: []string{"ECONNREFUSED"}, remedy: "ss -ltnp"},
 	{class: FailPermission, signal: "permission_denied",
 		phrases: []string{"permission denied", "operation not permitted"}, codes: []string{"EACCES"}, remedy: "id"},
+	{class: FailHostLimit, signal: "host_limit",
+		phrases: []string{"inotify", "max_user_instances", "max_user_watches", "too many open files", "파일 감시 인스턴스"},
+		codes:   []string{"EMFILE", "ENFILE"}, remedy: "cat /proc/sys/fs/inotify/max_user_instances"},
 	{class: FailDiskFull, signal: "disk_full",
 		phrases: []string{"no space left on device"}, codes: []string{"ENOSPC"}, remedy: "df -h ."},
 	{class: FailCommandMissing, signal: "command_missing",

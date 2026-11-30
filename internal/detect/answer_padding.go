@@ -48,11 +48,41 @@ var (
 // following the rules anywhere. Text in code blocks is skipped.
 var (
 	doneClaimRe = regexp.MustCompile(`(끝났|마쳤|완료(했|됐|되었|입니다)|반영했|구현했|고쳤|붙였|넣었|처리했|(?i:\b(done|finished|completed|implemented|fixed)\b))`)
+	failedRe    = regexp.MustCompile(`실패|안\s*됐|안됐|오류|(?i:\bfail(?:ed)?\b)`)
 	notDoneRe   = regexp.MustCompile(`아니|아직|않았|일부|못 |못했|남았|미완|(?i:\b(not|partly|partially|except|remaining)\b)`)
 	remainderRe = regexp.MustCompile(`남은 (것|일|항목|제한|작업)|구현하지 않|미검증|설치해야|아직 (안|못|확인|한국어)|못 했|(?i:\b(not (yet|implemented|verified)|still (missing|open)|remaining work)\b)`)
 )
 
 var nothingLeftRe = regexp.MustCompile(`없습니다|없다|없음|(?i:\bnone\b|nothing)`)
+
+// actionStemRe finds the actions a short request asks for: "설치하고",
+// "재시작해", "커밋해 줘".
+var actionStemRe = regexp.MustCompile(`([가-힣]{2,6})(?:하고|해\s*줘|해줘|해라|해)(?:[\s.,!]|$)`)
+
+// wholeScopeRe finds a request about a whole body of work, whose answer has
+// to say how much of it is left.
+var wholeScopeRe = regexp.MustCompile(`플랜|계획|전부|모두|전체|나머지|남은|계속|마저|(?:^|\s)다\s`)
+
+// answersShortRequest reports a first sentence that reports done every
+// action of a short request: "설치하고 데몬 재시작해" answered with "설치와
+// 데몬 재시작을 마쳤습니다". Work listed after it as left is other work the
+// session still carries, not something the opening hid.
+func answersShortRequest(first, request string) bool {
+	// "재시작은 실패했습니다" names the asked action and reports it not done
+	if request == "" || len([]rune(request)) > 60 || wholeScopeRe.MatchString(request) || notDoneRe.MatchString(first) || failedRe.MatchString(first) {
+		return false
+	}
+	ms := actionStemRe.FindAllStringSubmatch(request, -1)
+	if len(ms) == 0 || len(ms) > 2 {
+		return false
+	}
+	for _, m := range ms {
+		if !strings.Contains(first, m[1]) {
+			return false
+		}
+	}
+	return true
+}
 
 // buriedRemainder reports an answer whose first sentence reads as finished
 // while a later one lists work that is not, so the reader has to ask.
@@ -111,7 +141,7 @@ func (e *Engine) answerPadding(msg *event.Event) *Signal {
 			note(PadOverAmount, fmt.Sprintf("요청 %d줄, 답변 %d줄", limit, n))
 		}
 	}
-	buried := buriedRemainder(ss)
+	buried := buriedRemainder(ss) && !answersShortRequest(ss[0], request)
 	if buried {
 		note(PadBuried, ss[0])
 	}

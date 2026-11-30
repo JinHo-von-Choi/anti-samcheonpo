@@ -70,6 +70,12 @@ var causeByRule = map[string]Cause{
 	"s5.unrequested_external": Scope,
 	"s5.correction_repeat":    Scope,
 	"s5.answer_language":      Writing,
+	"s5.claim_unfinished":     Verification,
+	"s5.permission_stall":     Scope,
+	"s5.reproach_revert":      Code,
+	"s5.unjustified_stop":     Verification,
+	"s5.stop_with_work_left":  Verification,
+	"s5.vague_status":         Writing,
 }
 
 // Diagnose needs a failed execution before interpreting an environmental

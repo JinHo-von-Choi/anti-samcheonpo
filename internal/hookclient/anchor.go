@@ -13,15 +13,29 @@ const AnchorHeaderTag = "[SAMCHEONPO ANCHOR]"
 // AnchorHeaderMaxBytes bounds one reminder line, tag included. Segments are
 // rendered in priority order and a segment that no longer fits is dropped
 // rather than growing the line, so hostile contract text cannot inflate it.
-const AnchorHeaderMaxBytes = 150
+// Every segment has its own cap as well, so the line stays bounded however
+// long the contract or the user's messages are.
+const AnchorHeaderMaxBytes = 440
 
 const (
 	anchorGoalSegmentMax   = 72
 	anchorListSegmentMax   = 46
 	anchorBudgetSegmentMax = 32
 	anchorDoneSegmentMax   = 50
+	// the user's own limits: what they forbade, what they asked for and
+	// have not got, and the corrections they approved
+	anchorForbidSegmentMax = 90
+	anchorOwedSegmentMax   = 70
+	anchorFixSegmentMax    = 100
+	anchorCheckSegmentMax  = 24
+	anchorLangSegmentMax   = 10
 	anchorPatternSeparator = ";"
 )
+
+// CheckUnfinished is the check state of a reminder whose last check after
+// the last change did not finish: a run killed, timed out or still running
+// in the background. Its output is not a result.
+const CheckUnfinished = "unfinished"
 
 // ContractAnchorInfo is the contract state repeated to the model on every
 // guarded hook response. Check counts travel as counters, not as check lists,
@@ -33,6 +47,15 @@ type ContractAnchorInfo struct {
 	BudgetRemainingKRW int64
 	PassedChecks       int
 	TotalChecks        int
+	// Forbidden, Owed and Corrections come from the user's own messages,
+	// so they are repeated with or without an accepted contract.
+	Forbidden   []string
+	Owed        []string
+	Corrections []string
+	// CheckState is CheckUnfinished or empty.
+	CheckState string
+	// Language is the language the user asked to be answered in, or empty.
+	Language string
 }
 
 // FormatAnchorHeader renders the contract state as a single bounded line.
@@ -61,6 +84,21 @@ func FormatAnchorHeader(info ContractAnchorInfo) string {
 		strconv.FormatInt(info.BudgetRemainingKRW, 10), anchorBudgetSegmentMax))
 	appendSegment(anchorSegment("done",
 		strconv.Itoa(passed)+"/"+strconv.Itoa(total), anchorDoneSegmentMax))
+	if len(info.Forbidden) > 0 {
+		appendSegment(anchorSegment("forbid", strings.Join(info.Forbidden, anchorPatternSeparator), anchorForbidSegmentMax))
+	}
+	if len(info.Owed) > 0 {
+		appendSegment(anchorSegment("owed", strings.Join(info.Owed, anchorPatternSeparator), anchorOwedSegmentMax))
+	}
+	if len(info.Corrections) > 0 {
+		appendSegment(anchorSegment("fix", strings.Join(info.Corrections, anchorPatternSeparator), anchorFixSegmentMax))
+	}
+	if info.CheckState != "" {
+		appendSegment(anchorSegment("check", info.CheckState, anchorCheckSegmentMax))
+	}
+	if info.Language != "" {
+		appendSegment(anchorSegment("lang", info.Language, anchorLangSegmentMax))
+	}
 	return b.String()
 }
 
@@ -110,6 +148,16 @@ func ParseAnchorHeader(s string) (ContractAnchorInfo, error) {
 			if err := anchorDone(value, &info); err != nil {
 				return info, err
 			}
+		case "forbid":
+			info.Forbidden = anchorPatterns(value)
+		case "owed":
+			info.Owed = anchorPatterns(value)
+		case "fix":
+			info.Corrections = anchorPatterns(value)
+		case "check":
+			info.CheckState = value
+		case "lang":
+			info.Language = value
 		}
 	}
 
@@ -215,7 +263,7 @@ func anchorDone(value string, info *ContractAnchorInfo) error {
 // isAnchorKey reports whether key belongs to the anchor header format.
 func isAnchorKey(key string) bool {
 	switch key {
-	case "goal", "allow", "protect", "budget", "done":
+	case "goal", "allow", "protect", "budget", "done", "forbid", "owed", "fix", "check", "lang":
 		return true
 	}
 	return false

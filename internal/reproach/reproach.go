@@ -69,6 +69,10 @@ var Themes = []Theme{
 	{"language", lazyre.New(`(?i)한국말|한국어로|한글로|영어로 ?(쓰|답|하|말)`)},
 	{"symptom_fix", lazyre.New(`(?i)현상만|근본|증상만`)},
 	{"scope_excuse", lazyre.New(`(?i)범위 ?(아니|가 ?아니|밖)|이번 ?범위`)},
+	// stopping while work is left, and asking what the agent could look up
+	// or decide: the two commonest scoldings no other theme named
+	{"stopped_early", lazyre.New(`(?i)쳐?놀고|놀고 ?있|가만히|멀뚱|마저 ?(해|구현|하)|그럼 ?(해|마저|안 ?하고)|안 ?하고 ?뭐|왜 ?(안 ?해|멈춰|멈췄)|끝내지도 ?않|다 ?(안 ?했|못 ?했)는데`)},
+	{"needless_question", lazyre.New(`(?i)쳐?묻|물어보고|물어봐|묻지 ?말|되잖아|있잖아|알아서 ?(해|정해|좀)|보면 ?되|결정이 ?필요`)},
 }
 
 // strip removes text that is not the user's own words to this agent.
@@ -119,7 +123,7 @@ func ThemesOf(text string) []string {
 // themeRules maps a theme to the rules whose verdict it confirms. An entry
 // ending in "." is a rule prefix.
 var themeRules = map[string][]string{
-	"ignored_instruction": {"s5.correction_repeat", "s5.forbidden_action", "s3.out_of_scope", "s3.requirement_substitution", "s3.drift"},
+	"ignored_instruction": {"s5.correction_repeat", "s5.forbidden_action", "s3.out_of_scope", "s3.requirement_substitution", "s3.drift", "s5.permission_stall"},
 	"repeat_mistake":      {"s5.correction_repeat", "s2."},
 	"writing":             {"s5.artifact_meta", "s5.answer_padding", "s5.doc_filler", "s5.answer_language", "s5.vocab_repeat"},
 	"private_detail":      {"s5.artifact_meta"},
@@ -130,7 +134,7 @@ var themeRules = map[string][]string{
 	"fake_output":         {"s5.hollow", "s5.unobserved_result", "s5.subject_mocked", "s5.test_special_case", "s5.short_circuit", "s5.test_weakening"},
 	"waiting_slow":        {"s1.unprobed_long_run", "s1.explicit_waiting", "s8.progress_stall", "s8.session_long", "s8.velocity"},
 	"delete_ignored":      {"s5.deliverable_missing"},
-	"false_done":          {"s5.false_done", "s5.claim_contradiction", "s5.abandoned_verification", "s5.partial_done", "s5.stop_unmet", "s5.deliverable_missing"},
+	"false_done":          {"s5.false_done", "s5.claim_contradiction", "s5.claim_unfinished", "s5.vague_status", "s5.stop_with_work_left", "s5.abandoned_verification", "s5.partial_done", "s5.stop_unmet", "s5.deliverable_missing"},
 	"theater":             {"s5.unrequested_external"},
 	"silence":             {"s8.progress_stall", "s1.unprobed_long_run", "s8.session_long"},
 	"self_deprecation":    {"s5.answer_padding", "s5.artifact_meta"},
@@ -138,6 +142,8 @@ var themeRules = map[string][]string{
 	"language":            {"s5.answer_language"},
 	"symptom_fix":         {"s2.whack_a_mole", "s2.stuck_error", "s5.error_hiding"},
 	"scope_excuse":        {"s5.scope_dropped", "s3.out_of_scope"},
+	"stopped_early":       {"s5.unjustified_stop", "s5.stop_with_work_left", "s5.partial_done", "s5.abandoned_verification"},
+	"needless_question":   {"s5.unjustified_stop", "s5.permission_stall", "s3.repeated_permission"},
 }
 
 // Matches reports whether a verdict of rule confirms theme.

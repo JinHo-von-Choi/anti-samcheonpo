@@ -153,7 +153,10 @@ type Event struct {
 	Summary      string   `json:"summary,omitempty"`
 	// Purpose is a subagent call's kind and task description, used to tell
 	// a repeated review from a different one.
-	Purpose   string `json:"purpose,omitempty"`
+	Purpose string `json:"purpose,omitempty"`
+	// Todos is the to-do list a TodoWrite call set, read from a transcript.
+	// It is kept in memory for a replay and not stored.
+	Todos     []Todo `json:"-"`
 	SourceRef string `json:"source_ref,omitempty"`
 	// Text is transient analysis input (assistant message text, prompt text,
 	// tool output excerpt). It is never written to the ledger.
@@ -251,4 +254,10 @@ type ResearchLink struct {
 	Evidence   int64  `json:"evidence"`
 	Kind       string `json:"kind"`
 	Meaning    string `json:"meaning"`
+}
+
+// Todo is one entry of an agent's to-do list.
+type Todo struct {
+	Text string
+	Done bool
 }

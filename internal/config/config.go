@@ -167,6 +167,10 @@ type Detectors struct {
 		// repeated word: none, quote, structure, or rotate (one of the
 		// three per session, so they can be compared).
 		VocabAdvice string `yaml:"vocab_advice" json:"vocab_advice"`
+		// VocabPhrases are word pairs the user picked from the candidates
+		// `samcheonpo doctor` shows; s5.vocab_repeat counts each like a
+		// word.
+		VocabPhrases []string `yaml:"vocab_phrases" json:"vocab_phrases,omitempty"`
 	} `yaml:"s5_release" json:"s5"`
 	S7 struct {
 		Compactions int `yaml:"compactions" json:"compactions"`
@@ -281,7 +285,11 @@ func Default() Config {
 		"s5.deliverable_missing", "s5.forbidden_action", "s5.unrequested_external", "s5.claim_contradiction",
 		"s1.known_result", "s1.duplicate_running",
 		// recorded until the comparison of the ways to tell it is in
-		"s5.vocab_repeat"}
+		"s5.vocab_repeat",
+		// a check that did not finish, a question the request already
+		// answered and an undo after a scolding; then the release of a held stop on an honest report and a
+		// one-line scope added to the prompt
+		"s5.claim_unfinished", "s5.permission_stall", "s5.reproach_revert", "s5.honest_stop", "s3.scope_line"}
 	c.Detectors.S1.ExplicitWaitingRepeats = 3
 	c.Detectors.S5.VocabAdvice = "rotate"
 	c.Detectors.S8.StallFailures = 3
@@ -384,7 +392,8 @@ func Load(projectDir string) (Config, string, error) {
 			}
 			for _, rule := range []string{"s1.explicit_waiting", "s8.progress_stall", "s2.behavior_loop", "s4.research_repeat", "s1.delegation_loop", "s1.linked_loop", "s3.requirement_substitution", "s3.repeated_permission", "s5.partial_done", "s5.short_circuit",
 				"s5.test_edit_to_pass", "s5.subject_mocked", "s5.test_special_case", "s5.snapshot_regenerated",
-				"s5.deliverable_missing", "s5.forbidden_action", "s5.unrequested_external", "s5.claim_contradiction", "s1.known_result", "s1.duplicate_running", "s5.vocab_repeat"} {
+				"s5.deliverable_missing", "s5.forbidden_action", "s5.unrequested_external", "s5.claim_contradiction", "s1.known_result", "s1.duplicate_running", "s5.vocab_repeat",
+				"s5.claim_unfinished", "s5.permission_stall", "s5.reproach_revert", "s5.honest_stop", "s3.scope_line"} {
 				if slices.Contains(c.Rollout.RecommendRules, rule) {
 					if declared.Rollout.ShadowRules == nil {
 						c.Rollout.ShadowRules = slices.DeleteFunc(c.Rollout.ShadowRules, func(r string) bool { return r == rule })

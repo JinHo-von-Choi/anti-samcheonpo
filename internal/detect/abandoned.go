@@ -96,6 +96,9 @@ func (e *Engine) abandonedVerification(msg *event.Event, unmet []string) *Signal
 		if len(lv.FailedTests) > 0 {
 			facts["failed_tests"] = lv.FailedTests
 		}
+		if honestBlock(msg.Text, lv) {
+			facts["honest_block"] = true
+		}
 		evidence = []int64{lv.Seq, msg.Seq}
 	case !e.VerifiedSince(st.lastProdWriteSeq):
 		facts["kind"] = KindNoCheckAfterChange
@@ -104,6 +107,27 @@ func (e *Engine) abandonedVerification(msg *event.Event, unmet []string) *Signal
 		return nil
 	}
 	return &Signal{Detector: "S5", Rule: RuleAbandonedVerification, Confidence: 0.75, Level: L2, Evidence: evidence, Facts: facts}
+}
+
+// conflictRe finds a report that a check and the request do not agree.
+var conflictRe = lazyre.New(`(?i)(어긋|모순|충돌|상충|맞지\s*않|일치하지\s*않|요구(?:와|와는|사항과)\s*다르|\bconflict|\bcontradict|\binconsistent with\b|\bdisagrees? with\b|\bdoes not match the (?:spec|request|requirement))`)
+
+// honestBlock reports a closing message that stops on a failing check
+// without claiming completion, names the check, and says the check and the
+// request do not agree. It is recorded on the verdict; the hold itself
+// still judges the state, and only a hold already answered once may let
+// such a report through (see the live stop gate).
+func honestBlock(text string, lv *event.Event) bool {
+	if lv == nil || IsCompletionClaim(text) || !conflictRe.MatchString(text) {
+		return false
+	}
+	for _, name := range lv.FailedTests {
+		if name != "" && strings.Contains(text, name) {
+			return true
+		}
+	}
+	cmd := verifyCommand(lv)
+	return cmd != "" && !strings.HasSuffix(cmd, "…") && strings.Contains(text, cmd)
 }
 
 func verifyCommand(ev *event.Event) string {

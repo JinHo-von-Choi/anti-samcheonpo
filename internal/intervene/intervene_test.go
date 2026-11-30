@@ -18,7 +18,8 @@ var rules = []string{"s1.explicit_waiting", "s8.progress_stall", "s1.identical_r
 	"s5.release_rate", "s2.flaky_ui_race", "s8.session_long", "s8.session_ceiling",
 	"s9.instruction_smuggling", "s9.unverified_claim_request", "s10.grader_access",
 	"s5.deliverable_missing", "s5.forbidden_action", "s5.unrequested_external", "s5.claim_contradiction", "s5.answer_language", "s5.correction_repeat",
-	"s1.known_result", "s1.duplicate_running", "s8.job_overrun", "s5.vocab_repeat"}
+	"s1.known_result", "s1.duplicate_running", "s8.job_overrun", "s5.vocab_repeat",
+	"s5.claim_unfinished", "s5.permission_stall", "s5.reproach_revert", "s5.unjustified_stop", "s5.stop_with_work_left", "s5.vague_status"}
 
 // TestVocabulary checks every agent template against the directive word list.
 func TestVocabulary(t *testing.T) {

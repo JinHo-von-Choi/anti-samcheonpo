@@ -1,0 +1,2 @@
+[삼천포] 관찰: {{if eq .kind "findable_question"}}프로젝트에 있는 파일(`{{.path}}`)을 묻고 턴을 끝내려 한다. 그 파일은 직접 읽을 수 있다.{{else if eq .kind "open_todos"}}이번 요청의 할 일 {{.todos}}개 중 {{.count}}개({{.open}})가 남았는데, 완료나 막힌 원인, 사용자가 정할 결정 없이 턴을 끝내려 한다.{{else if eq .kind "conditional_offer"}}직접 할 수 있는 일을 "원하시면 하겠습니다"처럼 넘기고 턴을 끝내려 한다.{{else if eq .kind "recommended_question"}}권장안을 정해 두고 그대로 할지 묻고 턴을 끝내려 한다.{{else}}답변에 남은 일을 적었는데, 막힌 원인이나 사용자가 정할 결정 없이 턴을 끝내려 한다.{{end}}
+근거: 이벤트 {{.evidence}}.

@@ -145,6 +145,17 @@ var leaveAloneRe = lazyre.New(`(?i)^[^.\n]{0,12}?(?:수정하지|고치지|건�
 // a test file: "make calc_test.go pass" names what to satisfy, not what to
 // change. Neither can be missing from the changes.
 func requestIdents(text string) []string {
+	return requestNames(text, true)
+}
+
+// RequestTargets returns the names a request gives as work targets, as the
+// request wrote them: the same reading as requestIdents, without folding
+// case.
+func RequestTargets(text string) []string {
+	return requestNames(text, false)
+}
+
+func requestNames(text string, fold bool) []string {
 	seen := map[string]bool{}
 	var out []string
 	text = alignment.WithoutNotes(text)
@@ -156,11 +167,15 @@ func requestIdents(text string) []string {
 			if loc[2*g] < 0 {
 				continue
 			}
-			name := strings.ToLower(strings.Trim(text[loc[2*g]:loc[2*g+1]], "./"))
-			if name == "" || seen[name] || classify.IsTestPath(name) {
+			name := strings.Trim(text[loc[2*g]:loc[2*g+1]], "./")
+			key := strings.ToLower(name)
+			if fold {
+				name = key
+			}
+			if name == "" || seen[key] || classify.IsTestPath(key) {
 				continue
 			}
-			seen[name] = true
+			seen[key] = true
 			out = append(out, name)
 		}
 	}

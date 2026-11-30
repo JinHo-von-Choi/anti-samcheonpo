@@ -107,11 +107,18 @@ func interpreterKind(prog string) string {
 }
 
 var (
-	pyArgvCallRe   = regexp.MustCompile(`subprocess\.(?:run|call|check_call|check_output|Popen)\(\s*\[([^\]]*)\]`)
-	pyShellCallRe  = regexp.MustCompile(`(?:subprocess\.(?:run|call|check_call|check_output|Popen)|os\.system|os\.popen)\(\s*(?:f?'([^'\n]*)'|f?"([^"\n]*)")`)
-	nodeExecRe     = regexp.MustCompile("(?:execSync|exec|spawnSync|execFileSync)\\(\\s*(?:'([^'\\n]*)'|\"([^\"\\n]*)\"|`([^`\\n]*)`)\\s*(?:,\\s*\\[([^\\]]*)\\])?")
-	argvItemRe     = regexp.MustCompile(`f?'([^']*)'|f?"([^"]*)"|([A-Za-z_][\w.]*(?:\[[^\]]*\])?)`)
-	pyWriteRe      = regexp.MustCompile(`([A-Za-z_]\w*)\s*=\s*Path\(\s*['"]([^'"]+)['"]\s*\)|Path\(\s*['"]([^'"]+)['"]\s*\)\s*\.\s*write_(?:text|bytes)\(|\b([A-Za-z_]\w*)\s*\.\s*write_(?:text|bytes)\(|open\(\s*['"]([^'"]+)['"]\s*,\s*['"][wax]`)
+	pyArgvCallRe  = regexp.MustCompile(`subprocess\.(?:run|call|check_call|check_output|Popen)\(\s*\[([^\]]*)\]`)
+	pyShellCallRe = regexp.MustCompile(`(?:subprocess\.(?:run|call|check_call|check_output|Popen)|os\.system|os\.popen)\(\s*(?:f?'([^'\n]*)'|f?"([^"\n]*)")`)
+	nodeExecRe    = regexp.MustCompile("(?:execSync|exec|spawnSync|execFileSync)\\(\\s*(?:'([^'\\n]*)'|\"([^\"\\n]*)\"|`([^`\\n]*)`)\\s*(?:,\\s*\\[([^\\]]*)\\])?")
+	argvItemRe    = regexp.MustCompile(`f?'([^']*)'|f?"([^"]*)"|([A-Za-z_][\w.]*(?:\[[^\]]*\])?)`)
+	pyWriteRe     = regexp.MustCompile(`([A-Za-z_]\w*)\s*=\s*Path\(\s*['"]([^'"]+)['"]\s*\)|Path\(\s*['"]([^'"]+)['"]\s*\)\s*\.\s*write_(?:text|bytes)\(|\b([A-Za-z_]\w*)\s*\.\s*write_(?:text|bytes)\(|open\(\s*['"]([^'"]+)['"]\s*,\s*['"][wax]`)
+	// a name bound to a string, a file opened for writing through a name,
+	// and a helper whose parameter is opened for writing, called with a
+	// string: `p = 'a.go'; open(p, 'w')`, `def edit(p, ...): open(p, 'w')`
+	// then `edit('a.go', ...)`
+	pyStrAssignRe  = regexp.MustCompile(`(?m)^\s*([A-Za-z_]\w*)\s*=\s*['"]([^'"\n]+)['"]\s*$`)
+	pyOpenVarRe    = regexp.MustCompile(`open\(\s*([A-Za-z_]\w*)\s*,\s*['"][wax]`)
+	pyDefRe        = regexp.MustCompile(`(?m)^def\s+([A-Za-z_]\w*)\s*\(\s*([A-Za-z_]\w*)`)
 	pyWriteCallRe  = regexp.MustCompile(`\.write_(?:text|bytes)\(|open\([^)]*['"][wax]b?\+?['"]|shutil\.(?:copy|move)`)
 	pythonIdentsRe = regexp.MustCompile(`(?i)python|sys\.executable`)
 )
@@ -185,6 +192,21 @@ func pythonWrites(body string) []string {
 		if p != "" && !seen[p] {
 			seen[p] = true
 			out = append(out, p)
+		}
+	}
+	for _, m := range pyStrAssignRe.FindAllStringSubmatch(body, -1) {
+		vars[m[1]] = m[2]
+	}
+	for _, m := range pyOpenVarRe.FindAllStringSubmatch(body, -1) {
+		add(vars[m[1]])
+	}
+	for _, d := range pyDefRe.FindAllStringSubmatch(body, -1) {
+		if !regexp.MustCompile(`open\(\s*` + regexp.QuoteMeta(d[2]) + `\s*,\s*['"][wax]`).MatchString(body) {
+			continue
+		}
+		call := regexp.MustCompile(`\b` + regexp.QuoteMeta(d[1]) + `\(\s*['"]([^'"\n]+)['"]`)
+		for _, c := range call.FindAllStringSubmatch(body, -1) {
+			add(c[1])
 		}
 	}
 	for _, m := range pyWriteRe.FindAllStringSubmatch(body, -1) {
@@ -404,4 +426,17 @@ func RunnableText(cmd string) string {
 		}
 	}
 	return strings.Join(parts, "\n")
+}
+
+// OuterCommand is a shell command without the bodies of its
+// here-documents: the text the shell runs, not the text it passes on. A
+// body handed to a local shell (`bash <<'EOF'`) is run, so it stays.
+func OuterCommand(cmd string) string {
+	outer, docs := splitHeredocs(cmd)
+	for _, d := range docs {
+		if interpreterKind(d.reader) == "shell" && d.body != "" {
+			outer += "\n" + d.body
+		}
+	}
+	return outer
 }

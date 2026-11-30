@@ -111,7 +111,7 @@ func (e *Engine) QualityNext(text string, critique bool, minLines int) *Signal {
 			break
 		}
 	}
-	if buriedRemainder(ss) {
+	if buriedRemainder(ss) && !answersShortRequest(ss[0], e.LatestRequest()) {
 		if v := hit(RuleBuried, map[string]any{"sentence": clip(ss[0], 120)}); v != nil {
 			return v
 		}

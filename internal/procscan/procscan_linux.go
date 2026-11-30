@@ -233,3 +233,20 @@ func HostPID(hook int) int {
 	}
 	return 0
 }
+
+// StartOf returns the start time of a process in clock ticks after boot. A
+// process ID is reused after its process ends, so the pair of the ID and
+// this time names one process.
+func StartOf(pid int) (int64, bool) {
+	if pid <= 1 {
+		return 0, false
+	}
+	return startTicks(strconv.Itoa(pid))
+}
+
+// Gone reports whether the process pid that started at start has ended:
+// there is no such process, or its ID now belongs to a later one.
+func Gone(pid int, start int64) bool {
+	now, ok := StartOf(pid)
+	return !ok || now != start
+}

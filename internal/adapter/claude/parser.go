@@ -448,6 +448,15 @@ func (p *Parser) toolUse(b block, ts time.Time, ref string, side bool) *event.Ev
 		ev.Summary = strings.ToLower(b.Name)
 	case event.ToolTodo, event.ToolTask:
 		ev.Summary = strings.ToLower(b.Name)
+		if todos, ok := in["todos"].([]any); ok {
+			for _, t := range todos {
+				if m, ok := t.(map[string]any); ok {
+					text, _ := m["content"].(string)
+					status, _ := m["status"].(string)
+					ev.Todos = append(ev.Todos, event.Todo{Text: text, Done: status == "completed"})
+				}
+			}
+		}
 		if ev.Tool == event.ToolTask {
 			kind, _ := in["subagent_type"].(string)
 			desc, _ := in["description"].(string)

@@ -536,6 +536,9 @@ func receiptCmd() *cobra.Command {
 			rc := receipt.Build(receipt.Input{Title: receipt.SessionTitle(s.StartedAt, s.ID, s.Agent), Agent: s.Agent, Audit: s.Mode == "audit",
 				Totals: r.Totals, Grade: r.Grade, Verdicts: r.Verdicts, Seal: &sl, Billing: observation, Recoveries: recoveries, Criteria: criteria, Observation: r.Observation, Blocked: r.Blocked,
 				Estimate: estimateStoppedRepetitions(db, s, prices, time.Now()), Outcome: storedOutcome(db, s.ID)})
+			if lines, err := stopReplyLines(); err == nil && len(lines) > 0 {
+				rc.Notices = append(rc.Notices, lang.T("턴 종료 판정 뒤 사용자 답: ")+strings.Join(lines, "; "))
+			}
 			if n := missedSessions(dbPath()); n > 0 {
 				rc.Notices = append(rc.Notices, fmt.Sprintf(lang.T("훅이 데몬에 연결하지 못해 기록되지 않은 세션 %d개가 있습니다"), n))
 			}

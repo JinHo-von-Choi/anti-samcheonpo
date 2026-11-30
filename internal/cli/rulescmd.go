@@ -17,6 +17,7 @@ func rulesCmd() *cobra.Command {
 	c.AddCommand(learningCmds()...)
 	c.AddCommand(reproachCmds()...)
 	c.AddCommand(correctionsCmd())
+	c.AddCommand(liveReplayCmd())
 	c.AddCommand(&cobra.Command{
 		Use:   "check [rules.yml]",
 		Short: lang.T("규칙 파일의 패턴과 사례를 검사한다 (인자가 없으면 현재 적용 규칙)"),

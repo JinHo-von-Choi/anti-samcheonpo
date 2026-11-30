@@ -31,6 +31,9 @@ const (
 	// ObservationIdleTimeout means the session went silent for long
 	// enough that the daemon released it.
 	ObservationIdleTimeout = "idle_timeout"
+	// ObservationHostExited means the agent process ended without reporting
+	// the end of the session, and the daemon closed the observation.
+	ObservationHostExited = "host_exited"
 	// ObservationAuditSnapshot means the analysis came from a source file
 	// rather than from a live session.
 	ObservationAuditSnapshot = "audit_snapshot"

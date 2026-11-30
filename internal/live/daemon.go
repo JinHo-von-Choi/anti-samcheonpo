@@ -329,10 +329,23 @@ func (d *Daemon) idleWatch() {
 // says the agent ended.
 const sessionIdleLimit = 6 * time.Hour
 
-// sweepInterval is how often the daemon looks for sessions that went silent.
-const sweepInterval = 5 * time.Minute
+// sweepInterval is how often the daemon looks for sessions that went silent
+// or whose agent process ended.
+const sweepInterval = time.Minute
 
-// reapIdleSessions releases the sessions that went silent.
+// hostExitGrace is how long a session whose agent process ended stays
+// open, so the hook that was already on its way is still recorded.
+const hostExitGrace = 30 * time.Second
+
+// reapIdleSessions releases the sessions that went silent, and closes those
+// whose agent process ended without a SessionEnd.
+//
+// A headless run (an agent started with a prompt that exits when it is
+// done) and a closed terminal end the agent without the SessionEnd hook.
+// Waiting for the idle limit would keep the file watcher of each such
+// session for hours, and several runs in one project hold several
+// watchers on the same folder. The process is named by its ID and start
+// time, so a reused ID is not mistaken for the agent.
 //
 // A session that never reports the end of its session keeps everything it
 // holds: the file watcher, the workspace fingerprint and its place in the
@@ -345,7 +358,7 @@ const sweepInterval = 5 * time.Minute
 // was closed and resumed does.
 func (d *Daemon) reapIdleSessions() {
 	d.mu.Lock()
-	var idle []*Session
+	var idle, exited []*Session
 	for _, s := range d.sessions {
 		if s == nil {
 			continue
@@ -353,13 +366,30 @@ func (d *Daemon) reapIdleSessions() {
 		s.mu.Lock()
 		closed := s.closed
 		last := s.lastActive
+		gone := s.hostGone()
 		s.mu.Unlock()
-		if closed || last.IsZero() || time.Since(last) < sessionIdleLimit {
+		if closed || last.IsZero() {
 			continue
 		}
-		idle = append(idle, s)
+		switch {
+		case gone && time.Since(last) >= hostExitGrace:
+			exited = append(exited, s)
+		case time.Since(last) >= sessionIdleLimit:
+			idle = append(idle, s)
+		}
 	}
 	d.mu.Unlock()
+	for _, s := range exited {
+		if _, err := s.CloseExited(); err != nil {
+			fmt.Fprintf(os.Stderr, lang.T("samcheonpo: 종료된 에이전트의 세션 %s 정리 실패: %v\n"), s.ID, err)
+			continue
+		}
+		d.mu.Lock()
+		if d.sessions[s.ID] == s {
+			delete(d.sessions, s.ID)
+		}
+		d.mu.Unlock()
+	}
 	for _, s := range idle {
 		if _, err := s.ReapObservation(); err != nil {
 			fmt.Fprintf(os.Stderr, lang.T("samcheonpo: 무활동 세션 %s 정리 실패: %v\n"), s.ID, err)

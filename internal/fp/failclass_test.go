@@ -42,6 +42,8 @@ func TestDiagnoseFailureNamesTheRemedy(t *testing.T) {
 		{127, "sh: 1: pulumi: not found", FailCommandMissing, "command -v pulumi", true},
 		{126, "sh: 1: ./run.sh: Permission denied", FailNotExecutable, "ls -l <실행-경로>", true},
 		{1, "write /tmp/x: no space left on device", FailDiskFull, "df -h .", true},
+		{1, "doctor_test.go:20: watch_budget State:error Message:파일 감시 인스턴스 130/128 한도 소진", FailHostLimit, "cat /proc/sys/fs/inotify/max_user_instances", true},
+		{1, "inotify_add_watch: no space left on device", FailHostLimit, "cat /proc/sys/fs/inotify/max_user_instances", true},
 		{1, "bash: foo: command not found", FailCommandMissing, "command -v <실행-파일>", true},
 		{1, "Error: Cannot find module 'yaml'", FailDependency, "npm install yaml", true},
 		{1, "Error: Cannot find module './util'", FailFixable, "", false},

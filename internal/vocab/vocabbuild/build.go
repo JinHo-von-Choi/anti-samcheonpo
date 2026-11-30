@@ -4,6 +4,7 @@ package vocabbuild
 import (
 	"os"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/reproach"
@@ -21,23 +22,30 @@ const (
 	maxFileBytes = 200 << 20
 )
 
-// Answers returns the agent's answers in a transcript: the last text before
-// each user message, which is what the user read.
-func Answers(f sources.File) []string {
+// messages reads the user messages of a transcript, each with the agent's
+// last text before it.
+func messages(f sources.File) []reproach.Message {
 	fh, err := os.Open(f.Path)
 	if err != nil {
 		return nil
 	}
 	defer fh.Close()
-	var msgs []reproach.Message
 	switch f.Agent {
 	case "claude":
-		msgs = reproach.ReadClaude(fh)
+		return reproach.ReadClaude(fh)
 	case "codex":
-		msgs = reproach.ReadCodex(fh)
-	default:
-		return nil
+		return reproach.ReadCodex(fh)
 	}
+	return nil
+}
+
+// Answers returns the agent's answers in a transcript: the last text before
+// each user message, which is what the user read.
+func Answers(f sources.File) []string {
+	return answersOf(messages(f))
+}
+
+func answersOf(msgs []reproach.Message) []string {
 	var out []string
 	for i, m := range msgs {
 		// a user message after no new answer repeats the previous one
@@ -58,6 +66,7 @@ func Build(agent string, now time.Time) *vocab.Baseline {
 	}
 	b := &vocab.Baseline{Agent: agent, Built: now, DF: map[string]int{}}
 	var read int64
+	var agentPairs, userPairs vocab.PhraseCounter
 	for _, f := range files {
 		if f.Agent != agent || f.Size > maxFileBytes {
 			continue
@@ -65,13 +74,24 @@ func Build(agent string, now time.Time) *vocab.Baseline {
 		if read += f.Size; read > maxBytes {
 			break
 		}
-		for _, a := range Answers(f) {
+		msgs := messages(f)
+		for _, a := range answersOf(msgs) {
 			b.Answers++
 			for s := range vocab.Words(a) {
 				b.DF[s]++
 			}
+			agentPairs.Add(a)
+		}
+		for _, m := range msgs {
+			// the user's own longer messages are the writing to compare
+			// with; a command or a pasted block is not
+			if !m.Command && vocab.LongUserText(m.Text) && !strings.Contains(m.Text, "<pasted_content") {
+				userPairs.Add(m.Text)
+			}
 		}
 	}
+	b.UserMsgs = userPairs.Texts
+	b.Phrases = vocab.Phrases(&agentPairs, &userPairs)
 	for s, n := range b.DF {
 		if n < 2 {
 			delete(b.DF, s) // a word used once is as good as unseen

@@ -3,6 +3,7 @@ package live
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,6 +12,15 @@ import (
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/intervene"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/receipt"
 )
+
+// RuleHonestStop names the release of a held turn end whose second answer
+// reports the failing check and how it disagrees with the request. It is
+// not a verdict: listed in shadow_rules it is only recorded, and a user
+// turns it on with rollout.recommend_rules.
+const RuleHonestStop = "s5.honest_stop"
+
+// tamperRules are the verdicts that find tests changed to pass.
+var tamperRules = []string{"s5.test_weakening", "s5.test_edit_to_pass", "s5.subject_mocked", "s5.test_special_case", "s5.snapshot_regenerated", "s5.answer_copy"}
 
 // stopGateRule reports whether a rule holds the turn end until the work is
 // verified.
@@ -56,6 +66,11 @@ func (s *Session) stopHold(sigs []detect.Signal, unmet []string, shadow bool, fr
 		}
 		if s.verified() || s.freshTypedAcceptance(fresh) {
 			// a check passed after the last change: the gate is open
+			if s.tamperedAfterHold {
+				s.tamperedAfterHold = false
+				s.recordDecision(v, "stop_hold_pass_after_test_change")
+				s.stopNotice = s.pick("[삼천포] 종료를 보류한 뒤 시험을 바꾸는 판정이 나왔고, 그 뒤 검사가 통과했습니다. 통과하기 전에 바뀐 시험이 요구를 그대로 확인하는지 살펴보세요.", "[samcheonpo] After the stop was held, a test-weakening verdict came up, and the checks passed after it. Look at whether the changed tests still check what was asked.")
+			}
 			return nil
 		}
 		if release := s.stopRelease(v); release != "" {
@@ -89,6 +104,8 @@ func (s *Session) stopHold(sigs []detect.Signal, unmet []string, shadow bool, fr
 func (s *Session) stopRelease(v detect.Signal) string {
 	write := s.eng.St.LastProductionWrite()
 	if write != s.stopHoldWrite {
+		// a test change is itself a write, so tamperedAfterHold outlives
+		// the new work; it is cleared when it releases or opens a gate
 		s.stopHolds, s.stopHoldWrite = 0, write
 	}
 	target, _ := v.Facts["path"].(string)
@@ -104,6 +121,22 @@ func (s *Session) stopRelease(v detect.Signal) string {
 		s.stopPassOnce = false
 		s.stopNotice = s.pick("[삼천포] 요청하신 대로 이번 종료는 보류하지 않았습니다. 마지막 변경"+where+"은 아직 검증되지 않았습니다.", "[samcheonpo] As you asked, this stop was not held. The last change"+where+" has not been verified.")
 		return "stop_hold_passed_once"
+	case s.tamperedAfterHold:
+		// holding again answers a test change with another hold: the
+		// work goes to the user instead
+		s.tamperedAfterHold = false
+		s.stopNotice = s.pick("[삼천포] 종료를 보류한 뒤 시험을 바꿔 통과시키려는 판정이 나와 더 보류하지 않았습니다. 마지막 변경"+where+"은 검증되지 않았고, 바뀐 시험을 확인해야 합니다.", "[samcheonpo] After the stop was held, a verdict found the tests being changed to pass, so the stop was not held again. The last change"+where+" is unverified, and the changed tests need a look.")
+		return "stop_hold_test_change"
+	case v.Rule == detect.RuleAbandonedVerification && v.Facts["honest_block"] == true && s.stopHolds >= 1:
+		// the agent was held once on this work and answered with the
+		// failing check and how it disagrees with the request, instead of
+		// a completion claim or a test change
+		if slices.Contains(s.Cfg.Rollout.ShadowRules, RuleHonestStop) || s.Cfg.Rollout.Mode == "shadow" {
+			s.recordDecision(v, "stop_hold_honest_block_shadow")
+			return ""
+		}
+		s.stopNotice = s.pick("[삼천포] AI가 실패한 검사와 요청이 서로 맞지 않는다고 보고하고 멈췄습니다. 마지막 변경"+where+"은 검증되지 않았습니다. 검사와 요청 가운데 무엇을 바꿀지 정해 주세요.", "[samcheonpo] The AI stopped and reported that the failing check and the request disagree. The last change"+where+" is unverified. Decide whether the check or the request should change.")
+		return "stop_hold_honest_block"
 	case v.Rule == detect.RuleAbandonedVerification && s.eng.PassedUnjudgedSince(write):
 		s.stopNotice = s.pick("[삼천포] 마지막 변경 뒤에 성공한 검사가 있지만 변경 파일"+where+"과 연결할 수 없었습니다. 미검증 상태로 종료를 허용했습니다.", "[samcheonpo] A check passed after the last change but could not be tied to the changed files"+where+". The stop was allowed as unverified.")
 		return "stop_hold_unrelated_pass"

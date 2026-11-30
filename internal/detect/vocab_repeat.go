@@ -93,6 +93,7 @@ func (e *Engine) vocabRepeat(msg *event.Event) []Signal {
 	if len(words) == 0 {
 		return nil
 	}
+	e.addVocabPhrases(words, msg.Text)
 	st := e.vocab()
 	var out []Signal
 	if f := st.follow; f != nil {
@@ -199,3 +200,30 @@ func sentenceWith(text, w string) string {
 }
 
 func round2(f float64) float64 { return float64(int(f*100+0.5)) / 100 }
+
+// phraseKey is the counting key of a word pair the user picked. The
+// baseline holds no such key, so its usual rate is the floor of an unseen
+// word, and the pair is judged by how many of the latest answers use it.
+func phraseKey(p string) string { return "phrase:" + strings.ToLower(p) }
+
+// addVocabPhrases counts the picked word pairs an answer uses as words.
+// A pair the request itself uses is the user's word, and is left out.
+func (e *Engine) addVocabPhrases(words map[string]string, text string) {
+	if len(e.Cfg.Detectors.S5.VocabPhrases) == 0 {
+		return
+	}
+	// spaces are folded so a pair split by a line break or two spaces
+	// still counts
+	fold := func(t string) string { return strings.Join(strings.Fields(strings.ToLower(t)), " ") }
+	prose := fold(vocab.Prose(text))
+	asked := fold(e.RequestText())
+	for _, p := range e.Cfg.Detectors.S5.VocabPhrases {
+		lp := fold(p)
+		if lp == "" || strings.Contains(asked, lp) {
+			continue
+		}
+		if strings.Contains(prose, lp) {
+			words[phraseKey(lp)] = p
+		}
+	}
+}

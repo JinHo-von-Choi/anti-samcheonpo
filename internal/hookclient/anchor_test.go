@@ -150,3 +150,44 @@ func TestAnchor_FormatNormalizesCheckCounts(t *testing.T) {
 		t.Fatalf("passed must never exceed total, got %q", overstated)
 	}
 }
+
+func TestAnchor_UserLimitsSurviveALargeContract(t *testing.T) {
+	info := ContractAnchorInfo{
+		Goal:               strings.Repeat("목표를 놓치지 않는다 ", 20),
+		AllowPatterns:      []string{strings.Repeat("src/a/", 20)},
+		ProtectPatterns:    []string{strings.Repeat("migrations/b/", 20)},
+		BudgetRemainingKRW: math.MaxInt64,
+		PassedChecks:       1,
+		TotalChecks:        2,
+		Forbidden:          []string{"푸시", "배포"},
+		Owed:               []string{"v1.2.0 릴리즈"},
+		Corrections:        []string{strings.Repeat("작은 변경 뒤 전체 시험을 다시 돌리지 않는다 ", 10)},
+		CheckState:         CheckUnfinished,
+		Language:           "ko",
+	}
+	msg := FormatAnchorHeader(info)
+	if len(msg) > AnchorHeaderMaxBytes {
+		t.Fatalf("reminder is %d bytes, limit is %d: %q", len(msg), AnchorHeaderMaxBytes, msg)
+	}
+	parsed, err := ParseAnchorHeader(msg)
+	if err != nil {
+		t.Fatalf("reminder must stay parseable: %v (%q)", err, msg)
+	}
+	if !reflect.DeepEqual(parsed.Forbidden, info.Forbidden) || !reflect.DeepEqual(parsed.Owed, info.Owed) {
+		t.Fatalf("forbidden and owed items must survive: %+v", parsed)
+	}
+	if len(parsed.Corrections) != 1 || parsed.Corrections[0] == "" || parsed.CheckState != CheckUnfinished || parsed.Language != "ko" {
+		t.Fatalf("correction, check state and language must survive: %+v", parsed)
+	}
+	if parsed.PassedChecks != 1 || parsed.TotalChecks != 2 || len(parsed.ProtectPatterns) != 1 {
+		t.Fatalf("contract segments must still come first: %+v", parsed)
+	}
+}
+
+func TestAnchor_OldReminderStillParses(t *testing.T) {
+	old := AnchorHeaderTag + ` goal="Fix session expiration issue" protect="migrations/**" done=1/3 trailing text`
+	parsed, err := ParseAnchorHeader(old)
+	if err != nil || parsed.Goal == "" || parsed.TotalChecks != 3 || parsed.Forbidden != nil {
+		t.Fatalf("a reminder without the new keys must parse as before: %+v %v", parsed, err)
+	}
+}

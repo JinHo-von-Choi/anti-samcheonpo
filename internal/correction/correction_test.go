@@ -46,3 +46,25 @@ func TestBreaksKeepsTheCurrentRequest(t *testing.T) {
 		t.Fatal("documentation-only rule")
 	}
 }
+
+// Scolding a stop with work left, or a question the agent could answer
+// itself, gives a turn-end rule.
+func TestTurnEndCorrections(t *testing.T) {
+	has := func(msg, act string) bool {
+		for _, c := range Extract(msg) {
+			if c.Kind == KindTurnEnd && c.Action == act {
+				return true
+			}
+		}
+		return false
+	}
+	if !has("플랜 끝낸것도 아닌데 왜 쳐놀고있냐고", ActFinishTodos) {
+		t.Fatal("a scolding for stopping with work left gave no rule")
+	}
+	if !has("이런건 알아서 정해 왜 자꾸 쳐물어봐", ActDecideSelf) {
+		t.Fatal("a scolding for a needless question gave no rule")
+	}
+	if has("설정 화면 버튼 고쳐", ActFinishTodos) || has("설정 화면 버튼 고쳐", ActDecideSelf) {
+		t.Fatal("a plain request gave a turn-end rule")
+	}
+}

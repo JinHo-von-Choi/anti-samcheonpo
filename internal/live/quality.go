@@ -14,7 +14,12 @@ import (
 func (s *Session) blockStopForQuality(v detect.Signal, seq int64) json.RawMessage {
 	s.mu.Lock()
 	ctx := s.msgContext()
-	v.Seq, v.ID, v.Primary = seq, fmt.Sprintf("%s-quality-%d-%s", s.ID, seq, v.Rule), true
+	if v.ID == "" {
+		// a verdict the stop judgment already recorded keeps its ID, so it
+		// is not counted twice
+		v.ID = fmt.Sprintf("%s-quality-%d-%s", s.ID, seq, v.Rule)
+	}
+	v.Seq, v.Primary = seq, true
 	s.mu.Unlock()
 	reason := intervene.Agent(v, ctx, "prescription")
 	s.storeAfterAnswer(func() {

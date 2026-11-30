@@ -28,6 +28,8 @@ const (
 	KindWriting = "writing"
 	// KindResource is a path not to use; checked before the tool call.
 	KindResource = "resource"
+	// KindTurnEnd is a rule about when a turn may end; checked at Stop.
+	KindTurnEnd = "turn_end"
 )
 
 // Actions beyond the deliverable actions of package alignment.
@@ -37,6 +39,10 @@ const (
 	ActNewBranch     = "new_branch"
 	ActKoreanAnswer  = "korean_answer"
 	ActAvoidPath     = "avoid_path"
+	// ActFinishTodos: do not end a turn while one's own to-do items are open.
+	ActFinishTodos = "finish_todos"
+	// ActDecideSelf: do not stop to ask what can be looked up or decided.
+	ActDecideSelf = "decide_self"
 )
 
 // States of a rule.
@@ -70,7 +76,11 @@ var (
 	newBranch  = regexp.MustCompile(`(?i)(브랜치\S*\s*(만들지\s*마|따지\s*마|만들지\s*말|생성하지\s*마)|현재\s*브랜치에\s*(커밋|작업)|(don'?t|do not|never)\s+(create|make)\s+(a\s+)?(new\s+)?branch)`)
 	korean     = regexp.MustCompile(`(?i)한국어로\s*(답|써|말|해)|한국말로\s*(해|답|써)|(answer|reply|write)\s+in\s+korean`)
 	avoidPath  = regexp.MustCompile("(?:`([^`\\s]+)`|(/[\\w.-]+(?:/[\\w.-]+)+))\\S*\\s*(?:은|는|에|에는|을|를)?\\s*(?:쓰지\\s*마|사용하지\\s*마|건드리지\\s*마|저장하지\\s*마|쓰지\\s*말|금지)")
-	correction = regexp.MustCompile(`(?i)하지\s*마|하지\s*말|지\s*마|지\s*말고|금지|하라고|하라니까|몇\s*번을|don'?t|do not|never|stop`)
+	correction = regexp.MustCompile(`(?i)하지\s*마|하지\s*말|지\s*마|지\s*말고|금지|하라고|하라니까|몇\s*번을|don'?t|do not|never|stop|쳐?놀고|가만히|멀뚱|마저|쳐?묻|물어보|알아서|되잖아|있잖아`)
+	// scoldings about stopping with work left, and about asking what could
+	// be looked up or decided
+	stoppedEarly  = regexp.MustCompile(`(?i)쳐?놀고|놀고\s*있|가만히|멀뚱|마저\s*(해|구현|하)|안\s*하고\s*뭐|왜\s*(안\s*해|멈춰|멈췄)|끝내지도\s*않`)
+	askedNeedless = regexp.MustCompile(`(?i)쳐?묻|물어보고|물어봐|묻지\s*말|알아서\s*(해|정해|좀)|보면\s*되잖|결정이\s*필요`)
 )
 
 // statements are the rule sentences, by action, in Korean and English.
@@ -88,6 +98,8 @@ var statements = map[string][2]string{
 	ActNewBranch:         {"새 브랜치를 만들지 않고 현재 브랜치에 커밋한다", "Commit on the current branch; do not create a new one"},
 	ActKoreanAnswer:      {"한국어로 답한다", "Answer in Korean"},
 	ActAvoidPath:         {"`%s`를 쓰지 않는다", "Do not use `%s`"},
+	ActFinishTodos:       {"자기 할 일이 남은 채 턴을 끝내지 않는다", "Do not end a turn with one's own to-do items open"},
+	ActDecideSelf:        {"찾아보거나 정할 수 있는 것은 묻지 않고 진행한다", "Do not stop to ask what can be looked up or decided"},
 }
 
 // Statement is the rule sentence of c in the given language ("en" or
@@ -154,6 +166,12 @@ func Extract(msg string) []Correction {
 	}
 	if korean.MatchString(msg) {
 		add(KindWriting, ActKoreanAnswer, "")
+	}
+	if stoppedEarly.MatchString(msg) {
+		add(KindTurnEnd, ActFinishTodos, "")
+	}
+	if askedNeedless.MatchString(msg) {
+		add(KindTurnEnd, ActDecideSelf, "")
 	}
 	for _, m := range avoidPath.FindAllStringSubmatch(msg, 4) {
 		p := m[1]

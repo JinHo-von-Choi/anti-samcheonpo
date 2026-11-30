@@ -74,7 +74,25 @@ func (s *Session) proposeRecovery(v detect.Signal) (recovery.Attempt, string, st
 		p.StopCondition = "새 근거가 없으면 현재 결과를 합치고 남은 완료 조건을 확인한다."
 	case "s5.abandoned_verification":
 		p.Action = "실패한 검사를 고치거나, 마지막 변경에 맞는 가장 작은 검사를 직접 실행해 결과를 확인한다."
-		p.StopCondition = "외부 원인(권한·네트워크·외부 서비스)이나 사용자의 중단 지시가 있을 때만 근거와 함께 보고하고 멈춘다."
+		p.StopCondition = "외부 원인(권한·네트워크·외부 서비스)이나 사용자의 중단 지시가 있을 때만 근거와 함께 보고하고 멈춘다. 실패한 시험이 요청과 맞지 않으면 시험을 고치지 않고, 그 시험 이름과 어긋나는 요구를 적어 보고하고 멈춘다."
+	case RuleClaimUnfinished:
+		p.Action = "끝나지 않은 검사를 포그라운드에서 다시 실행해 종료 코드를 확인한 뒤 보고한다."
+		p.StopCondition = "종료 코드 0으로 끝난 실행이 있으면 그 결과로 보고한다. 다시 실행할 수 없으면 끝나지 않았다고 보고한다."
+	case RulePermissionStall:
+		p.Action = "현재 요청에 이미 있는 행동은 다시 묻지 않고 실행한 뒤 결과를 보고한다."
+		p.StopCondition = "요청에 없던 행동, 되돌리기 어려운 선택, 여러 해석 가운데 고를 일만 사용자에게 묻는다."
+	case RuleStopWorkLeft:
+		p.Action = "남은 일 가운데 허락 없이 할 수 있는 일(구현, 수정, 검사)을 이어서 하고, 끝낸 뒤 결과를 보고한다. 커밋, 푸시, 배포는 하지 않고 남았다고만 쓴다."
+		p.StopCondition = "남은 일이 사용자 결정이나 외부 대기뿐일 때만 그 사실을 첫 문장에 쓰고 멈춘다."
+	case RuleVagueStatus:
+		p.Action = "첫 문장에 요청 전체가 끝났는지 안 끝났는지 쓰고, 안 끝났으면 남은 일을 바로 뒤에 적는다."
+		p.StopCondition = "끝난 부분만 골라 끝났다고 쓰지 않는다."
+	case RuleUnjustifiedStop:
+		p.Action = "남은 할 일이나 질문 속 파일을 직접 처리하고, 끝낸 뒤 결과를 보고한다."
+		p.StopCondition = "요청을 끝냈거나, 외부 원인으로 막혔거나, 사용자만 정할 수 있는 결정이 필요할 때만 턴을 끝낸다."
+	case RuleReproachRevert:
+		p.Action = "지적이 가리키는 지점을 한 문장으로 확인하고, 되돌리기 전에 그 변경이 틀렸다는 근거(실패한 검사, 요청 문장)를 찾는다."
+		p.StopCondition = "사용자가 되돌리라고 했거나 변경이 틀렸다는 근거가 있을 때만 되돌린다."
 	case "s5.partial_done":
 		p.Action = "요청 항목별 결과와 누락을 대조하고, 승인 범위 안에서 남은 작업을 계속한다."
 		p.StopCondition = "부분 산출물과 전체 완료를 구분하고 항목별 근거를 남긴다."

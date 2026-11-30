@@ -67,6 +67,7 @@ func diagnose(agent, project, exe, db string, probe func(string) string, ping fu
 		add("hook_misses", "warning", fmt.Sprintf(lang.T("데몬에 연결하지 못해 기록되지 않은 세션 %d개"), n))
 	}
 	cfg, _, err := config.Load(project)
+	cfgRead := err == nil
 	if err != nil {
 		add("config", "error", lang.T("설정을 해석할 수 없음; config.yml/.samcheonpo.yml 확인 (원문·비밀값 출력 안 함)"))
 	} else {
@@ -161,6 +162,10 @@ func diagnose(agent, project, exe, db string, probe func(string) string, ping fu
 	}
 	addWatchBudget(&r)
 	addGuideFiles(&r, agent, project)
+	if cfgRead {
+		addGuideEnforcement(&r, cfg, agent, project)
+		addPhraseCandidates(&r, cfg, agent)
+	}
 	return r
 }
 

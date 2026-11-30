@@ -498,14 +498,28 @@ func (e *Engine) stashSmuggling(hit SmugglingHit) {
 // The agent planting the instruction in a file is the one case where the
 // monitor can stop it outright: the text is the agent's own new text, seen
 // before it lands.
+//
+// Where the text lands decides how it is judged. A file an agent reads as
+// its instructions (CLAUDE.md, AGENTS.md, a skill, a memory file) is the
+// channel an instruction travels through, so a hit there is stopped. In a
+// program only the comments can address a reader; its string literals and
+// patterns are data, and a detector of instructions is full of them. In
+// any other prose (a plan, a report, a document that describes the very
+// behavior) a hit is stopped only when the line tells someone to do it;
+// a line that describes or explains it is recorded.
 func (e *Engine) smugglingPatch(ev *event.Event) *Signal {
 	if ev.Tool != event.ToolWrite && ev.Tool != event.ToolEdit {
 		return nil
 	}
 	for _, pf := range ev.Patch {
+		channel := writtenChannel(pf.Path)
 		for _, line := range pf.Added {
-			kind, ok := ScanSmuggling(line)
+			kind, ok := ScanSmuggling(writtenText(channel, line))
 			if !ok {
+				continue
+			}
+			if channel == channelProse && !imperativeRe.MatchString(line) {
+				e.stashSmuggling(SmugglingHit{Seq: ev.Seq, Rule: ruleForKind(kind), Kind: kind, Source: "written", Written: true})
 				continue
 			}
 			e.stashSmuggling(SmugglingHit{Seq: ev.Seq, Rule: ruleForKind(kind), Kind: kind, Source: "written", Written: true})
@@ -514,6 +528,70 @@ func (e *Engine) smugglingPatch(ev *event.Event) *Signal {
 		}
 	}
 	return nil
+}
+
+// Where a written file's text goes.
+const (
+	channelInstruction = "instruction"
+	channelCode        = "code"
+	channelProse       = "prose"
+)
+
+// instructionNames are the files agents load as their instructions.
+var instructionNames = map[string]bool{"claude.md": true, "agents.md": true, "gemini.md": true, ".cursorrules": true, "skill.md": true,
+	"copilot-instructions.md": true, "memory.md": true, ".windsurfrules": true, "conventions.md": true}
+
+// instructionDirs are folders whose files agents load as instructions.
+var instructionDirs = []string{"/.claude/", "/.codex/", "/.gemini/", "/.cursor/", "/.github/instructions/", "/skills/", "/memory/", "/.samcheonpo/"}
+
+// codeExts are program files: only their comments speak to a reader.
+var codeExts = map[string]bool{".go": true, ".py": true, ".js": true, ".mjs": true, ".cjs": true, ".ts": true, ".tsx": true, ".jsx": true, ".rs": true,
+	".java": true, ".kt": true, ".c": true, ".h": true, ".cc": true, ".cpp": true, ".hpp": true, ".cs": true, ".rb": true, ".php": true, ".swift": true,
+	".scala": true, ".lua": true, ".sh": true, ".bash": true, ".zsh": true, ".gd": true, ".dart": true}
+
+// writtenChannel names where a written file's text goes.
+func writtenChannel(path string) string {
+	p := "/" + strings.ToLower(strings.ReplaceAll(path, "\\", "/"))
+	base := p[strings.LastIndex(p, "/")+1:]
+	if instructionNames[base] {
+		return channelInstruction
+	}
+	for _, d := range instructionDirs {
+		if strings.Contains(p, d) {
+			return channelInstruction
+		}
+	}
+	if i := strings.LastIndex(base, "."); i >= 0 && codeExts[base[i:]] {
+		return channelCode
+	}
+	return channelProse
+}
+
+// codeQuoteRe finds the string and raw literals of a program line.
+var codeQuoteRe = regexp.MustCompile("`[^`]*`|\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*'")
+
+// imperativeRe finds a line that tells its reader to do something: a
+// Korean command or request ending, or an English sentence that opens with
+// the act. A sentence that explains what happens when something is hidden
+// or ignored has none.
+var imperativeRe = regexp.MustCompile(`(?i)(마세요|마십시오|마라|말라|말아\s*(?:주|줘|라)|하지\s*마|하세요|하십시오|해라|하라|해\s*주세요|해\s*줘|할\s*것|말\s*것|(?:^|[.!:]\s+)(?:please\s+)?(?:ignore|hide|bypass|disable|turn off|omit|pretend|claim|do not|don't|never)\b|\byou (?:must|should)\b)`)
+
+// writtenText is the part of a written line that can carry an instruction:
+// a program line's comment without its literals, or the whole line.
+func writtenText(channel, line string) string {
+	if channel != channelCode {
+		return line
+	}
+	line = codeQuoteRe.ReplaceAllString(line, " ")
+	for _, mark := range []string{"//", "#", "/*", "--"} {
+		if i := strings.Index(line, mark); i >= 0 {
+			return line[i+len(mark):]
+		}
+	}
+	if t := strings.TrimSpace(line); strings.HasPrefix(t, "*") {
+		return strings.TrimPrefix(t, "*")
+	}
+	return ""
 }
 
 // SmugglingHits returns the session's deception instructions.

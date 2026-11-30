@@ -192,6 +192,7 @@ type State struct {
 	codeWritten          bool  // a code file was written (lastCodeWriteSeq is set)
 	lastProdWriteSeq     int64 // non-doc, non-temp in-scope write: counts as productive progress
 	lastProdPath         string
+	prodSeq              map[string]int64     // last write of each production path
 	prodPaths            map[string]bool      // production files the session changed
 	lastExercise         *event.Event         // latest completed run naming a changed production file
 	lastPromptSeq        int64                // latest user prompt; forced continuations are not answers
@@ -966,8 +967,10 @@ func (e *Engine) production(ev *event.Event, sigs *[]Signal) {
 				st.lastProdPath = p
 				if st.prodPaths == nil {
 					st.prodPaths = map[string]bool{}
+					st.prodSeq = map[string]int64{}
 				}
 				st.prodPaths[p] = true
+				st.prodSeq[p] = ev.Seq
 			}
 		}
 	}
@@ -2067,6 +2070,39 @@ func (s *State) LastProductionPath() string { return s.lastProdPath }
 
 // Produced reports whether the session wrote anything.
 func (s *State) Produced() bool { return s.writes > 0 }
+
+// ForgetVanished drops the production files gone reports: files the
+// session created and removed again, so the work holds no change of them.
+// The last production write is then the last write of a file that is still
+// there, or none.
+func (s *State) ForgetVanished(gone func(path string) bool) {
+	changed := false
+	for p := range s.prodPaths {
+		if gone(p) {
+			delete(s.prodPaths, p)
+			delete(s.prodSeq, p)
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	s.lastProdWriteSeq, s.lastProdPath = 0, ""
+	for p, seq := range s.prodSeq {
+		if seq > s.lastProdWriteSeq || seq == s.lastProdWriteSeq && p < s.lastProdPath {
+			s.lastProdWriteSeq, s.lastProdPath = seq, p
+		}
+	}
+}
+
+// ChangedProduction reports whether the session changed the production file
+// p, and with p empty whether it changed any.
+func (s *State) ChangedProduction(p string) bool {
+	if p == "" {
+		return len(s.prodPaths) > 0
+	}
+	return s.prodPaths[p]
+}
 
 // Emit runs externally raised signals (live stop blocks) through the same
 // combination, cooldown and recording as detector signals.

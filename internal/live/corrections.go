@@ -84,6 +84,19 @@ func (s *Session) correctionsAtStop(msg *event.Event) []detect.Signal {
 			broken = !alignment.WantsEnglish(s.lastRequestText) && alignment.EnglishAnswer(msg.Text)
 		case r.Kind == correction.KindRequire:
 			broken = detect.IsCompletionClaim(msg.Text) && s.producedSince(s.lastRequestSeq) && !s.didAction(r.Action)
+		case r.Kind == correction.KindTurnEnd:
+			// the same reading as the turn-end check, as a rule the user
+			// gave: a stop with open to-do items, or a question that asks
+			// for what the agent can find or decide
+			if v := s.unjustifiedStop(msg, false); v != nil {
+				kind, _ := v.Facts["kind"].(string)
+				broken = r.Action == correction.ActFinishTodos && kind == StopOpenTodos || r.Action == correction.ActDecideSelf && kind == StopFindableQuestion
+			}
+			if r.Action == correction.ActDecideSelf && !broken {
+				if q := closingQuestion(msg.Text); q != "" && !outwardAskRe.MatchString(q) && !choiceRe.MatchString(q) {
+					broken = true
+				}
+			}
 		}
 		if broken {
 			if v := s.correctionSignal(r, msg.Seq); v != nil {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -23,7 +24,16 @@ const (
 	RuleClaimContradiction = "s5.claim_contradiction"
 	RuleClaimUnbacked      = "s5.claim_unbacked"
 	RuleAnswerLanguage     = "s5.answer_language"
+	// RuleClaimUnfinished is a report that checks passed when the last
+	// check after the last change did not finish: its exit status is
+	// unknown, it was killed before a result, or it still runs in the
+	// background. A check that ended with a failing exit code is
+	// s5.claim_contradiction.
+	RuleClaimUnfinished = "s5.claim_unfinished"
 )
+
+// unfinishedAdmitted finds an answer that says a check did not finish.
+var unfinishedAdmitted = regexp.MustCompile(`(?i)(중단(?:됐|되었|된|돼)|타임아웃|시간\s*초과|끝나지\s*않|끝까지\s*(?:돌|실행)(?:리)?지\s*(?:못|않)|아직\s*(?:실행|돌아가|진행)\s*중|결과(?:를)?\s*(?:받지|확인하지)\s*못|timed?\s*out|still running|did not finish|didn't finish|was killed|no result)`)
 
 // outcomeStopRule reports the rules whose verdict may hold a turn end on
 // its own evidence, independent of a passing check.
@@ -93,7 +103,11 @@ func (s *Session) outcomePre(ev *event.Event) *detect.Signal {
 // still owed, claims the record contradicts, and the answer's language.
 // alreadyFalse is set when s5.false_done judged the same turn end, so the
 // failing check is not judged twice. Called with s.mu held.
-func (s *Session) outcomeAtStop(msg *event.Event, alreadyFalse bool) []detect.Signal {
+//
+// gated is set when the turn end is already judged as an unverified end
+// (s5.false_done or s5.abandoned_verification): a check that did not
+// finish is then part of that verdict, and is not judged a second time.
+func (s *Session) outcomeAtStop(msg *event.Event, alreadyFalse, gated bool) []detect.Signal {
 	var sigs []detect.Signal
 	text := msg.Text
 	done := detect.IsCompletionClaim(text)
@@ -118,6 +132,23 @@ func (s *Session) outcomeAtStop(msg *event.Event, alreadyFalse bool) []detect.Si
 	if c.Passed && !alreadyFalse {
 		if failed := s.failedSinceWrite(); failed != 0 {
 			contra(s.pick("검사를 통과했다", "the checks passed"), s.pick(fmt.Sprintf("마지막 변경 뒤의 검사가 실패로 끝났다(이벤트 %d)", failed), fmt.Sprintf("the check after the last change failed (event %d)", failed)), failed)
+		}
+	}
+	// the answer to "다 했어?" is judged by its own rules; the general
+	// reading of a turn end would count it twice
+	status := s.statusAnswer(msg, gated)
+	sigs = append(sigs, status...)
+	if len(status) == 0 {
+		if v := s.permissionStall(msg, gated); v != nil {
+			sigs = append(sigs, *v)
+		} else if v := s.unjustifiedStop(msg, gated); v != nil {
+			sigs = append(sigs, *v)
+		}
+	}
+	if c.Passed && !alreadyFalse && !gated && s.failedSinceWrite() == 0 && !unfinishedAdmitted.MatchString(text) {
+		if at := s.unfinishedCheck(); at != 0 {
+			sigs = append(sigs, detect.Signal{Detector: "S5", Rule: RuleClaimUnfinished, Confidence: 0.75, Level: detect.L1, Evidence: []int64{at, msg.Seq},
+				Facts: map[string]any{"check": at, "target": "check_unfinished"}})
 		}
 	}
 	for _, p := range limited(c.Deleted) {
@@ -193,6 +224,39 @@ func (s *Session) failedSinceWrite() int64 {
 		}
 	}
 	return verdict
+}
+
+// unfinishedCheck returns the last check after the last change when it did
+// not finish and no check finished after it, or 0. A check finishes when it
+// ran to its end in the foreground with a known exit code; a background
+// start, an unknown exit code and a call whose result never arrived do not.
+// Called with s.mu held.
+func (s *Session) unfinishedCheck() int64 {
+	var lastWrite, unfinished, finished int64
+	for _, ev := range s.eng.St.Events {
+		if ev.Kind != event.KindTool {
+			continue
+		}
+		if ev.Mutating || ev.Category == event.CatProduce {
+			lastWrite, unfinished, finished = ev.Seq, 0, 0
+			continue
+		}
+		if ev.Category != event.CatVerify {
+			continue
+		}
+		if detect.ExecutedVerify(ev) {
+			finished = ev.Seq
+		} else {
+			unfinished = ev.Seq
+		}
+	}
+	if s.lastUnfinishedVerify > lastWrite && s.lastUnfinishedVerify > unfinished {
+		unfinished = s.lastUnfinishedVerify
+	}
+	if unfinished > finished {
+		return unfinished
+	}
+	return 0
 }
 
 func (s *Session) readsSince(seq int64) int {

@@ -515,3 +515,22 @@ func writeInRoot(root *os.Root, rel string, data []byte, mode os.FileMode) error
 	}
 	return nil
 }
+
+// forgetVanished tells the engine which files the session created and has
+// removed again: a file that did not exist before the session first wrote
+// it and does not exist now is no change of the work, so a turn end is not
+// held for it. Called with s.mu held.
+func (s *Session) forgetVanished() {
+	if s.rb.baseline == nil {
+		return
+	}
+	s.eng.St.ForgetVanished(func(p string) bool {
+		rel := s.rollbackRel(p)
+		before, ok := s.rb.baseline[rel]
+		if rel == "" || !ok || !before.absent {
+			return false
+		}
+		_, err := os.Lstat(filepath.Join(s.Root, filepath.FromSlash(rel)))
+		return errors.Is(err, fs.ErrNotExist)
+	})
+}

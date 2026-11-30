@@ -54,6 +54,9 @@ func (s *Session) missBackground(id, code string) {
 	}
 	delete(s.background, id)
 	s.releaseHeavy(r.start.CallID, false)
+	if r.start.Category == event.CatVerify {
+		s.lastUnfinishedVerify = max(s.lastUnfinishedVerify, r.start.Seq)
+	}
 	r.start.Decisions = append(r.start.Decisions, event.Decision{Rule: "observation.collection", Code: code, Evidence: []int64{r.start.Seq}})
 	if r.start.Reliability != nil {
 		r.start.Reliability.SourceMissing = true

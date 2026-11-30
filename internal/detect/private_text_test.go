@@ -121,3 +121,25 @@ func TestVocabRepeatComparesWithTheAgentsUsualWords(t *testing.T) {
 		}
 	}
 }
+
+// A word pair the user picked is counted like a word: in every answer, it
+// repeats although each of its words is common.
+func TestVocabRepeatCountsAPickedPhrase(t *testing.T) {
+	base := &vocab.Baseline{Answers: 200, DF: map[string]int{"결과": 150, "단순": 150, "수정": 150, "아니": 150, "구조": 150, "변화": 150}}
+	b := newB(t, "로그인 버그 고쳐 줘", nil)
+	b.e.Cfg.Detectors.S5.VocabAdvice = VocabQuote
+	b.e.Cfg.Detectors.S5.VocabPhrases = []string{"아니라 구조의"}
+	b.e.VocabBaseline = func() *vocab.Baseline { return base }
+	var got *Signal
+	for i := 0; i < vocabWindow; i++ {
+		// every other answer splits the pair over a line break
+		sep := " "
+		if i%2 == 1 {
+			sep = "\n"
+		}
+		got = fired(b.msg(fmt.Sprintf("결과 %d: 단순한 수정이 아니라%s구조의 변화입니다.", i, sep)), RuleVocabRepeat)
+	}
+	if got == nil || got.Facts["stem"] != phraseKey("아니라 구조의") {
+		t.Fatalf("the picked phrase in every answer was not judged: %+v", got)
+	}
+}
