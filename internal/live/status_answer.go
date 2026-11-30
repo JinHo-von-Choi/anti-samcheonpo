@@ -105,7 +105,7 @@ func (s *Session) statusAnswer(msg *event.Event, gated bool) []detect.Signal {
 	if r := []rune(tail); len(r) > 1500 {
 		tail = string(r[len(r)-1500:])
 	}
-	if leftWorkRe.MatchString(tail) && !nothingLeftRe.MatchString(tail) && !userOnlyRe.MatchString(tail) && lastQuestion(text) == "" && s.toolsSince(s.lastRequestSeq) == 0 {
+	if agentWorkLeft(tail) && !userOnlyRe.MatchString(tail) && lastQuestion(text) == "" && s.toolsSince(s.lastRequestSeq) == 0 {
 		out = append(out, detect.Signal{Detector: "S5", Rule: RuleStopWorkLeft, Confidence: 0.7, Level: detect.L1, Evidence: []int64{msg.Seq},
 			Facts: map[string]any{"target": "status:work_left"}})
 	}

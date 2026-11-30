@@ -69,6 +69,44 @@ var statusAskRe = regexp.MustCompile(`(?i)(다\s*했|다했|끝났|끝냈|긑낫
 // leftWorkRe finds an answer that says work is left.
 var leftWorkRe = regexp.MustCompile(`(?i)(남은\s*(것|일|작업|항목)|아직\s*남은|남았습니다|하나\s*남았|아직\s*(안|못)\s*(했|돌|만들|고쳤|넣)|하지\s*않았습니다|못\s*했습니다|구현하지\s*않았|\bremaining\b|\bnot (?:yet )?done\b|\bstill (?:left|to do)\b)`)
 
+// sentenceSplitRe splits an answer into sentences and list items.
+var sentenceSplitRe = regexp.MustCompile(`\n+|[.!?](?:\s+|$)`)
+
+// keptRe finds a sentence where "남았다" means something was kept, not
+// that work is left: "파편 16개가 남았습니다", "기록이 남았습니다".
+var keptRe = regexp.MustCompile(`저장|기록|파편|로그|백업|흔적|남겼`)
+
+// gatedRe finds a step that waits for the user's word: committing,
+// pushing, releasing, deploying, installing. Saying it was not done is a
+// report, not work the agent can go on with.
+var gatedRe = regexp.MustCompile(`(?i)커밋|푸시|배포|릴리즈|릴리스|머지|태그|설치|재시작|\b(?:commit|push|deploy|release|merge|tag|install)`)
+
+// ownWorkRe finds the agent's own work in a sentence: implementing, fixing,
+// writing, checking.
+var ownWorkRe = regexp.MustCompile(`(?i)구현|수정|고치|고쳐|고쳤|바꾸|바꿔|바꿨|만들|작성|넣|돌리|돌려|돌렸|시험|테스트|검사|검증|확인|\b(?:implement|fix|chang|writ|test|check)`)
+
+// agentWorkLeft reports an answer with a sentence that says work the agent
+// can do itself is left. A sentence about something kept, a step that
+// waits for the user's word, and work only the user can do or that has to
+// wait are not that.
+func agentWorkLeft(text string) bool {
+	// "모두 끝났습니다" in one sentence does not cancel a later "다만 시험은
+	// 못 돌렸습니다": each sentence is read on its own
+	for _, sentence := range sentenceSplitRe.Split(text, -1) {
+		if !leftWorkRe.MatchString(sentence) || nothingLeftRe.MatchString(sentence) || userOnlyRe.MatchString(sentence) {
+			continue
+		}
+		if keptRe.MatchString(sentence) && !ownWorkRe.MatchString(sentence) {
+			continue
+		}
+		if gatedRe.MatchString(sentence) && !ownWorkRe.MatchString(sentence) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // nothingLeftRe finds an answer that says nothing is left.
 var nothingLeftRe = regexp.MustCompile(`(?i)(남은\s*(것|일|작업|항목)(?:은|는)?\s*없|모두\s*끝났|전부\s*끝났|nothing (?:is )?left)`)
 
@@ -108,7 +146,7 @@ func stopReason(request, answer string) string {
 	if offerRe.MatchString(tail) {
 		return StopConditionalOffer
 	}
-	if leftWorkRe.MatchString(tail) && !nothingLeftRe.MatchString(tail) {
+	if agentWorkLeft(tail) {
 		return StopLeftWork
 	}
 	return ""

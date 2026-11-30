@@ -358,3 +358,27 @@ func TestRepliesAfterJudgedStopsAreCounted(t *testing.T) {
 		t.Fatalf("replies were not counted by kind: %+v", c)
 	}
 }
+
+// "남았습니다" about something kept and a step that waits for the user's
+// word are not work left; the agent's own unfinished work is.
+func TestWorkLeftIsTheAgentsOwn(t *testing.T) {
+	for _, text := range []string{
+		"AnchorMind에 reflect를 저장했고, 파편 16개와 서사 요약 1개가 남았습니다.",
+		"영문 README도 같은 내용으로 바꿨습니다. 커밋은 하지 않았습니다.",
+		"남은 일은 푸시뿐입니다.",
+	} {
+		if agentWorkLeft(text) {
+			t.Fatalf("judged as work left: %q", text)
+		}
+	}
+	for _, text := range []string{
+		"README는 바꿨습니다. 영문판은 아직 안 했습니다.",
+		"커밋했지만 전체 시험은 돌리지 못했습니다.",
+		"커밋은 아직 안 했고 README는 아직 안 고쳤습니다.",
+		"모두 끝났습니다. 다만 전체 시험은 아직 못 돌렸습니다.",
+	} {
+		if !agentWorkLeft(text) {
+			t.Fatalf("own work left was not judged: %q", text)
+		}
+	}
+}
