@@ -4,14 +4,22 @@
   <img src="docs/assets/logo.png" alt="Samcheonpo (anti-samcheonpo)" width="260">
 </picture>
 
-**A local monitor that records repeated work and failures in coding agents, provides advice, and can block selected actions.**
+**A local tool that holds back coding agents from spinning in place, reporting work done that is not, doing what nobody asked, and stopping with work left.**
 
 [CI](https://github.com/JinHo-von-Choi/anti-samcheonpo/actions/workflows/ci.yml) · [Download](https://github.com/JinHo-von-Choi/anti-samcheonpo/releases/latest) · [한국어](README.md)
 </div>
 
 ## What is it for?
 
-Connect Samcheonpo to Claude Code or Codex to observe repeated checks, repeated errors, and edits outside the requested scope. It uses commands, file changes, and execution results to suggest a next step. Selected repeated actions can be blocked before execution. You can also inspect usage and findings from previous sessions.
+Connect Samcheonpo to Claude Code or Codex and it holds back these agent behaviors:
+
+- **Spinning in place:** rerunning the same tests, retrying without a fix, redeploying after a failed CI run, long runs without a short check first, wasted tokens and time
+- **False completion:** saying "done" without verifying, reporting work that was not done, editing tests until they pass, hiding errors, vague completion reports
+- **Stopping and asking:** stopping with its own work left, asking what it could find or decide itself
+- **Work nobody asked for:** edits outside the request, actions the user forbade, touching production data or protected files, undoing its changes after being scolded
+- **Writing:** work history or local machine details in commits and docs, padded answers and self-deprecation, forgetting the first instructions after a long conversation
+
+Findings are based on commands, file changes, execution results, and the request messages. Each rule either records only, advises the agent on a next step, blocks before execution, or holds the turn end. The default level of each rule is in [the reference](docs/reference.md). You can also inspect usage and findings from previous sessions.
 
 ## Install
 
