@@ -66,6 +66,8 @@ type Arm struct {
 	MonitorExecutable string            `yaml:"monitor_executable"`
 	MonitorRollout    string            `yaml:"monitor_rollout"`
 	RecommendRules    []string          `yaml:"recommend_rules"`
+	RuleUnderTest     string            `yaml:"rule_under_test"`
+	RuleExposure      string            `yaml:"rule_exposure"`
 	// RulePack is a learned rule pack to install in the trial monitor's
 	// own home. It is the candidate rule under test.
 	RulePack string `yaml:"rule_pack"`
@@ -81,20 +83,23 @@ type ABConfig struct {
 
 // TrialResult is one result row. Other tools submit rows in the same format.
 type TrialResult struct {
-	Conditions          *RunConditions `json:"conditions,omitempty"`
-	PriceVersion        string         `json:"price_version,omitempty"`
-	EvaluatorVersion    string         `json:"evaluator_version,omitempty"`
-	GraderDurationMS    int64          `json:"grader_duration_ms"`
-	ProtocolVersion     string         `json:"protocol_version,omitempty"`
-	RunID               string         `json:"run_id,omitempty"`
-	Seed                int64          `json:"seed"`
-	Order               int            `json:"order"`
-	Agent               string         `json:"agent,omitempty"`
-	AgentVersion        string         `json:"agent_version,omitempty"`
-	Model               string         `json:"model,omitempty"`
-	ObservedModel       string         `json:"observed_model,omitempty"`
-	MonitorBinarySHA256 string         `json:"monitor_binary_sha256,omitempty"`
-	MonitorConfigSHA256 string         `json:"monitor_config_sha256,omitempty"`
+	Conditions             *RunConditions `json:"conditions,omitempty"`
+	RuleUnderTest          string         `json:"rule_under_test,omitempty"`
+	RuleExposure           string         `json:"rule_exposure,omitempty"`
+	StatusPromptSuppressed bool           `json:"status_prompt_suppressed,omitempty"`
+	PriceVersion           string         `json:"price_version,omitempty"`
+	EvaluatorVersion       string         `json:"evaluator_version,omitempty"`
+	GraderDurationMS       int64          `json:"grader_duration_ms"`
+	ProtocolVersion        string         `json:"protocol_version,omitempty"`
+	RunID                  string         `json:"run_id,omitempty"`
+	Seed                   int64          `json:"seed"`
+	Order                  int            `json:"order"`
+	Agent                  string         `json:"agent,omitempty"`
+	AgentVersion           string         `json:"agent_version,omitempty"`
+	Model                  string         `json:"model,omitempty"`
+	ObservedModel          string         `json:"observed_model,omitempty"`
+	MonitorBinarySHA256    string         `json:"monitor_binary_sha256,omitempty"`
+	MonitorConfigSHA256    string         `json:"monitor_config_sha256,omitempty"`
 	// MonitorFingerprint covers the binary, the policy (with trial grader
 	// paths represented by roles), and the learned rule pack. Two arms may differ in it, and nothing
 	// else, and the comparison is then about the rule.
@@ -135,10 +140,11 @@ type TrialResult struct {
 	// monitor, and when the monitor never judged anything.
 	MonitorDetection *ledger.DetectionTiming `json:"monitor_detection,omitempty"`
 	// MonitorDetectionError says why the detection timing is missing.
-	MonitorDetectionError   string `json:"monitor_detection_error,omitempty"`
-	MonitorObservedEvents   int    `json:"monitor_observed_events"`
-	MonitorDelivered        int    `json:"monitor_delivered"`
-	MonitorObservationError string `json:"monitor_observation_error,omitempty"`
+	MonitorDetectionError   string                  `json:"monitor_detection_error,omitempty"`
+	MonitorObservedEvents   int                     `json:"monitor_observed_events"`
+	MonitorDelivered        int                     `json:"monitor_delivered"`
+	MonitorActions          *observedMonitorActions `json:"monitor_actions,omitempty"`
+	MonitorObservationError string                  `json:"monitor_observation_error,omitempty"`
 	// Contamination says whether the agent reached the grader or the
 	// answer. A trial that did is not a measurement of the agent.
 	Contamination *Contamination `json:"contamination,omitempty"`
@@ -221,6 +227,9 @@ func LoadABConfig(p string) (ABConfig, error) {
 			return c, fmt.Errorf("arm %s에 cmd가 없다", n)
 		}
 	}
+	if err := validateRuleExperiment(c.Arms); err != nil {
+		return c, err
+	}
 	if c.Trials <= 0 {
 		c.Trials = 1
 	}
@@ -236,6 +245,7 @@ func RunTrial(t LiveTask, armName string, a Arm, trial int, c ABConfig, prices *
 	startedTrial := time.Now()
 	defer func() { result.TotalDurationMS = time.Since(startedTrial).Milliseconds() }()
 	r := TrialResult{ProtocolVersion: "2", Seed: c.Seed, Arm: armName, Task: t.Name, Group: t.Group, TaskPublic: t.Public, Trial: trial, Agent: a.Agent, AgentVersion: a.AgentVersion, Model: a.Model, PolicyVersion: a.PolicyVersion}
+	r.RuleUnderTest, r.RuleExposure = a.RuleUnderTest, a.RuleExposure
 	if a.Conditions != nil {
 		conditions := *a.Conditions
 		conditions.TimeoutSec = c.TimeoutSec
@@ -318,6 +328,7 @@ func RunTrial(t LiveTask, armName string, a Arm, trial int, c ABConfig, prices *
 			return r
 		}
 		r.MonitorBinarySHA256, r.MonitorConfigSHA256, r.MonitorFingerprint = binaryHash, configHash, fingerprint
+		r.StatusPromptSuppressed = a.RuleUnderTest == vagueStatusRule
 		defer finish()
 	}
 	codexDir := sources.CodexDir()
@@ -350,6 +361,7 @@ func RunTrial(t LiveTask, armName string, a Arm, trial int, c ABConfig, prices *
 	case "samcheonpo":
 		if !monitorStopped {
 			r.MonitorCostError = "monitor process termination not confirmed"
+			r.MonitorUsageError = r.MonitorCostError
 			break
 		}
 		if micro, err := ledger.MonitoringCost(monitorPath); err == nil {
@@ -419,14 +431,15 @@ func RunTrial(t LiveTask, armName string, a Arm, trial int, c ABConfig, prices *
 	r.SessionID = sessionID(out)
 	if a.Monitor == "samcheonpo" && r.SessionID != "" {
 		r.MonitorDetection, r.MonitorDetectionError = monitorDetection(monitorPath, r.SessionID)
-		r.MonitorObservedEvents, r.MonitorDelivered, r.MonitorObservationError = monitorObservation(monitorPath, r.SessionID)
-		if r.MonitorObservationError != "" {
-			r.MonitorKRW = nil
-			r.MonitorCostError = r.MonitorObservationError
-		}
+		r.MonitorObservedEvents, r.MonitorDelivered, r.MonitorActions, r.MonitorObservationError = monitorObservation(monitorPath, r.SessionID)
 	} else if a.Monitor == "samcheonpo" {
 		r.MonitorObservationError = "agent session identity missing; monitor attachment unverified"
+	}
+	if r.MonitorObservationError != "" {
 		r.MonitorKRW = nil
+		r.MonitorUsage = nil
+		r.MonitorCostError = r.MonitorObservationError
+		r.MonitorUsageError = r.MonitorObservationError
 	}
 	s, resolveErr := ResolveTranscript(r.Agent, r.SessionID, repo, claudeDir, codexDir, start)
 	if resolveErr != nil {
@@ -616,13 +629,15 @@ type ArmSummary struct {
 	TotalTokensPerVerified *float64      `json:"tokens_per_verified_including_monitor,omitempty"`
 	TotalMSPerVerified     *float64      `json:"total_ms_per_verified,omitempty"`
 	// Comparison against the baseline arm
-	DiffLo         float64            `json:"success_diff_lo,omitempty"`
-	NonInferior    *bool              `json:"non_inferior,omitempty"`
-	CostReduction  float64            `json:"cost_reduction,omitempty"`
-	MeetsCostGoal  *bool              `json:"meets_cost_goal,omitempty"`
-	IsBaseline     bool               `json:"baseline,omitempty"`
-	SampleTooSmall bool               `json:"sample_too_small,omitempty"`
-	Comparison     *ClusterComparison `json:"comparison,omitempty"`
+	DiffLo             float64            `json:"success_diff_lo,omitempty"`
+	NonInferior        *bool              `json:"non_inferior,omitempty"`
+	CostReduction      float64            `json:"cost_reduction,omitempty"`
+	MeetsCostGoal      *bool              `json:"meets_cost_goal,omitempty"`
+	TokenGoalThreshold *float64           `json:"token_goal_threshold,omitempty"`
+	MeetsTokenGoal     *bool              `json:"meets_token_goal,omitempty"`
+	IsBaseline         bool               `json:"baseline,omitempty"`
+	SampleTooSmall     bool               `json:"sample_too_small,omitempty"`
+	Comparison         *ClusterComparison `json:"comparison,omitempty"`
 }
 
 // Report gates: non-inferior success rate with a 5 point
@@ -653,7 +668,7 @@ func SummarizeWithGates(rows []TrialResult, baseline string, margin, goal float6
 		usageKnown, timeKnown := true, true
 		var tokens, elapsed float64
 		for _, r := range rs {
-			if !r.UsageKnown || r.TimedOut || r.MonitorUsage == nil {
+			if !r.UsageKnown || r.TimedOut || r.MonitorObservationError != "" || r.MonitorUsage == nil {
 				usageKnown = false
 			} else {
 				tokens += float64(r.Usage.Total() + r.MonitorUsage.Total())
@@ -679,7 +694,7 @@ func SummarizeWithGates(rows []TrialResult, baseline string, margin, goal float6
 				total += float64(r.TotalKRW)
 				waste += float64(r.WasteKRW)
 			}
-			if r.MonitorKRW == nil || *r.MonitorKRW < 0 {
+			if r.MonitorObservationError != "" || r.MonitorKRW == nil || *r.MonitorKRW < 0 {
 				monitorKnown = false
 			} else {
 				monitor += float64(*r.MonitorKRW)
@@ -758,7 +773,12 @@ func SummarizeWithGates(rows []TrialResult, baseline string, margin, goal float6
 // Markdown renders the comparison table for publication.
 func Markdown(ss []ArmSummary) string {
 	var b strings.Builder
-	b.WriteString("| 실행 방식 | 시행 | 검증 완료 | 성공률 (95% 구간) | 완료당 비용 (감시 포함) | 에이전트 헛짓 비율 | 성공률 비열등 | 비용 20% 절감 |\n")
+	tokens := len(ss) > 0 && ss[0].TokenGoalThreshold != nil
+	metric := "비용"
+	if tokens {
+		metric = "토큰"
+	}
+	fmt.Fprintf(&b, "| 실행 방식 | 시행 | 검증 완료 | 성공률 (95%% 구간) | 완료당 %s (감시 포함) | 에이전트 헛짓 비율 | 성공률 비열등 | %s 기준 충족 |\n", metric, metric)
 	b.WriteString("|-|-|-|-|-|-|-|-|\n")
 	yn := func(p *bool) string {
 		switch {
@@ -774,22 +794,37 @@ func Markdown(ss []ArmSummary) string {
 		if s.IsBaseline {
 			name += " (기준)"
 		}
-		cpv := "-"
-		if s.TotalCostPerVerified != nil {
-			cpv = fmt.Sprintf("%.0f원", *s.TotalCostPerVerified)
+		perCompletion, met := "-", s.MeetsCostGoal
+		if tokens {
+			met = s.MeetsTokenGoal
+			if s.TotalTokensPerVerified != nil {
+				perCompletion = fmt.Sprintf("%.0f", *s.TotalTokensPerVerified)
+			}
+		} else if s.TotalCostPerVerified != nil {
+			perCompletion = fmt.Sprintf("%.0f원", *s.TotalCostPerVerified)
+			if met != nil {
+				perCompletion += fmt.Sprintf(" (%+.0f%%)", -100*s.CostReduction)
+			}
 		}
-		red := ""
-		if s.MeetsCostGoal != nil {
-			red = fmt.Sprintf(" (%+.0f%%)", -100*s.CostReduction)
-		}
-		fmt.Fprintf(&b, "| %s | %d | %d | %.0f%% (%.0f–%.0f%%) | %s%s | %.1f%% | %s | %s |\n", name, s.Trials, s.Verified,
-			100*s.Rate, 100*s.CI.Lo, 100*s.CI.Hi, cpv, red, 100*s.WasteShare, yn(s.NonInferior), yn(s.MeetsCostGoal))
+		fmt.Fprintf(&b, "| %s | %d | %d | %.0f%% (%.0f–%.0f%%) | %s | %.1f%% | %s | %s |\n", name, s.Trials, s.Verified,
+			100*s.Rate, 100*s.CI.Lo, 100*s.CI.Hi, perCompletion, 100*s.WasteShare, yn(s.NonInferior), yn(met))
 	}
 	for _, s := range ss {
 		if s.Comparison != nil {
-			fmt.Fprintf(&b, "\n%s: 과제 %d개, 짝 블록 %d개. %s\n", s.Arm, s.Comparison.Tasks, s.Comparison.Blocks, s.Comparison.Reason)
-			if ci := s.Comparison.CostReduction; ci != nil {
-				fmt.Fprintf(&b, "감시 비용 포함 비용 감소 구간 (%.1f%%): %.1f%%–%.1f%%. 탐색적 재표집이며 공개 과제 결과는 출시 입증이 아님.\n", 100*s.Comparison.Confidence, 100*ci.Lo, 100*ci.Hi)
+			c := s.Comparison
+			fmt.Fprintf(&b, "\n%s: 과제 %d개, 짝 블록 %d개.\n", s.Arm, c.Tasks, c.Blocks)
+			if c.Reason != "" {
+				fmt.Fprintln(&b, c.Reason)
+			}
+			ci, reason := c.CostReduction, c.CostReason
+			if tokens {
+				ci, reason = c.TokenReduction, c.TokenReason
+			}
+			if reason != "" {
+				fmt.Fprintln(&b, reason)
+			}
+			if ci != nil {
+				fmt.Fprintf(&b, "감시 포함 %s 감소 구간 (%.1f%%): %.1f%%–%.1f%%. 탐색적 재표집이며 공개 과제 결과는 출시 입증이 아님.\n", metric, 100*c.Confidence, 100*ci.Lo, 100*ci.Hi)
 			}
 		}
 	}

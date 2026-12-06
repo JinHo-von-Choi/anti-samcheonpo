@@ -7,8 +7,10 @@ import (
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/cost"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/eval"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/event"
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/fp"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/lang"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/ledger"
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/live"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/rulepack"
 	"github.com/spf13/cobra"
 	"os"
@@ -31,6 +33,15 @@ func compareCmd() *cobra.Command {
 		}
 		defer db.Close()
 		var labels []eval.Label
+		if labelsDir != "" {
+			labels, err = eval.LoadLabels(labelsDir)
+			if err != nil {
+				return err
+			}
+		}
+		if q.TargetRule != "" {
+			return compareRuleReview(cmd, db, q, labels, format)
+		}
 		prices, err := cost.Load("")
 		if err != nil {
 			return err
@@ -41,12 +52,6 @@ func compareCmd() *cobra.Command {
 			return err
 		}
 		defer os.RemoveAll(scratch)
-		if labelsDir != "" {
-			labels, err = eval.LoadLabels(labelsDir)
-			if err != nil {
-				return err
-			}
-		}
 		type row struct {
 			SessionHash         string                     `json:"session_hash"`
 			Consensus           string                     `json:"review_consensus"`
@@ -161,4 +166,155 @@ func compareCmd() *cobra.Command {
 	c.Flags().IntVar(&editThreshold, "edit-threshold", 10, lang.T("작성한 per-file 편집 휴리스틱의 명시 임계값; 공식 SDK 기본값 아님"))
 	c.Flags().StringVar(&format, "format", "json", "json | text")
 	return c
+}
+
+func compareRuleReview(cmd *cobra.Command, db *ledger.DB, q eval.ReviewQueue, labels []eval.Label, format string) error {
+	type reviewed struct {
+		Session           string `json:"session_hash"`
+		Agent             string `json:"agent"`
+		Consensus         string `json:"consensus"`
+		Reason            string `json:"consensus_reason"`
+		Recorded          string `json:"recorded_prediction"`
+		RecordedEvaluator string `json:"recorded_evaluator,omitempty"`
+		Replay            string `json:"replay_prediction"`
+		ReplayReason      string `json:"replay_reason"`
+	}
+	rows := []reviewed{}
+	recorded, replayed := map[string][]eval.RuleReviewCase{}, map[string][]eval.RuleReviewCase{}
+	cfg := config.Default()
+	prices, err := cost.Load("")
+	if err != nil {
+		return err
+	}
+	for _, item := range q.Items {
+		if err := cmd.Context().Err(); err != nil {
+			return err
+		}
+		events, err := db.EventsOf(item.Session)
+		if err != nil {
+			return err
+		}
+		state, reason := eval.FrozenRuleConsensus(item, q.TargetRule, q.Digest, labels)
+		prediction := item.RecordedPrediction
+		if prediction == "" {
+			prediction = "unknown"
+		}
+		replay, replayReason := "unknown", "live_hook_context_not_frozen"
+		if eval.ReviewSourceDigest(events) != item.SourceDigest {
+			state, reason, prediction, replayReason = "unknown", "frozen_review_source_changed", "unknown", "frozen_review_source_changed"
+		} else if item.NativeSourceSHA256 != "" {
+			native, origin := nativeReferenceEvents(db, item, events)
+			if origin == "native_source_changed" || origin == "native_source_unreadable" || origin == "native_source_missing" {
+				state, reason, prediction = "unknown", origin, "unknown"
+			}
+			if origin == "native_frozen_bytes_verified" {
+				if q.TargetRule == "s1.full_suite_budget" {
+					replay, replayReason = replayAuditBudget(db, item, native, cfg, prices)
+				} else {
+					replay, replayReason = replayObservedTextStop(db, item, q.TargetRule, events, native)
+				}
+			}
+		}
+		rows = append(rows, reviewed{rulepack.Digest(item.Session), item.Agent, state, reason, prediction, item.RecordedEvaluator, replay, replayReason})
+		group := item.RepositoryHash
+		if group == "" || group == rulepack.Digest("") {
+			group = item.SourceDigest
+		}
+		recorded[item.Agent] = append(recorded[item.Agent], eval.RuleReviewCase{Group: group, Consensus: state, Prediction: prediction})
+		replayed[item.Agent] = append(replayed[item.Agent], eval.RuleReviewCase{Group: group, Consensus: state, Prediction: replay})
+	}
+	scores, replayScores := map[string]eval.RuleReviewScore{}, map[string]eval.RuleReviewScore{}
+	for host, cases := range recorded {
+		scores[host] = eval.ScoreRuleReview(cases)
+		replayScores[host] = eval.ScoreRuleReview(replayed[host])
+	}
+	return printJSONOr(cmd.OutOrStdout(), format, map[string]any{
+		"version": "rule-review-comparison/1", "target_rule": q.TargetRule,
+		"queue_digest": q.Digest, "population": q.Population,
+		"recorded_scores_by_agent": scores, "replay_scores_by_agent": replayScores, "effectiveness_validated": false,
+		"limitations": lang.T("지표는 규칙별 선택 구간에서 계산합니다. 배포 환경 전체 정밀도·재현율이나 개입 효과를 뜻하지 않습니다."),
+		"runs":        rows,
+	}, lang.T("규칙 검토 비교 결과는 --format json에서 확인합니다.\n"))
+}
+
+// An audited, contract-free run with known default settings can be compared
+// through the audit entry point. Live Stop and acceptance require more context.
+func replayAuditBudget(db *ledger.DB, item eval.ReviewItem, events []*event.Event, cfg config.Config, prices *cost.Table) (string, string) {
+	var mode, contractHash, cfgHash string
+	if err := db.QueryRow(`SELECT s.mode,COALESCE(s.contract_hash,''),COALESCE(json_extract(sl.seal,'$.config_hash'),'')
+		FROM session s LEFT JOIN session_seal sl ON sl.session_id=s.id WHERE s.id=?`, item.Session).Scan(&mode, &contractHash, &cfgHash); err != nil ||
+		mode != "audit" || contractHash != "" || cfgHash != config.Hash(cfg) {
+		return "unknown", "original_configuration_or_contract_not_frozen"
+	}
+	var prefix []*event.Event
+	var first string
+	for _, ev := range events {
+		if ev.Seq > item.End {
+			break
+		}
+		if ev.Kind == event.KindTool && (!ev.ResultObserved || ev.Unknown || ev.Background) {
+			return "unknown", "prior_tool_result_missing"
+		}
+		if first == "" && reviewUserPrompt(ev) {
+			first = ev.Text
+		}
+		prefix = append(prefix, ev)
+	}
+	if first == "" {
+		return "unknown", "request_context_missing"
+	}
+	result, err := analyze.Run(&event.Session{ID: item.Session, Agent: item.Agent, Mode: "audit", FirstPrompt: first, Events: prefix}, analyze.Options{Config: cfg, Prices: prices})
+	if err != nil || !result.FormatOK {
+		return "unknown", "offline_replay_failed"
+	}
+	for _, v := range result.Verdicts {
+		if v.Seq >= item.Start && v.Seq <= item.End && v.Rule == "s1.full_suite_budget" {
+			return "positive", "verified_audit_replay"
+		}
+	}
+	return "negative", "verified_audit_replay"
+}
+
+// A tool-free, contract-free Stop can replay text rules from matching native
+// text. General Stop replay also needs execution and worktree context.
+func replayObservedTextStop(db *ledger.DB, item eval.ReviewItem, rule string, recorded, native []*event.Event) (string, string) {
+	var mode, contractHash string
+	if err := db.QueryRow(`SELECT mode,COALESCE(contract_hash,'') FROM session WHERE id=?`, item.Session).Scan(&mode, &contractHash); err != nil ||
+		mode != "live" || contractHash != "" {
+		return "unknown", "original_contract_context_not_frozen"
+	}
+	var request string
+	for i, ev := range recorded {
+		if ev.Seq > item.End {
+			break
+		}
+		if ev.Kind == event.KindTool {
+			return "unknown", "stop_tool_context_not_frozen"
+		}
+		if reviewUserPrompt(ev) {
+			request = native[i].Text
+		}
+		if ev.Seq != item.End {
+			continue
+		}
+		observation := ev.StopObservation
+		answer := native[i].Text
+		if !ev.ObservedStop || observation == nil || request == "" ||
+			observation.RequestHash != fp.Hash(request) || observation.AnswerHash != fp.Hash(answer) {
+			return "unknown", "stop_text_not_verified"
+		}
+		if observation.OutcomeGated == nil {
+			return "unknown", "stop_outcome_gate_not_recorded"
+		}
+		fired, known := live.ReplayTextStop(rule, request, answer, *observation.OutcomeGated)
+		switch {
+		case !known:
+			return "unknown", "stop_requires_workspace_or_verification"
+		case fired:
+			return "positive", "verified_text_stop_replay"
+		default:
+			return "negative", "verified_text_stop_replay"
+		}
+	}
+	return "unknown", "stop_boundary_missing"
 }

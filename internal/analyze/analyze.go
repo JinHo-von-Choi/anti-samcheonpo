@@ -55,6 +55,7 @@ type Observation struct {
 	// CandidatePack states whether the learned rules were applied:
 	// "loaded", "absent", "unreadable" or "invalid".
 	CandidatePack string `json:"candidate_pack,omitempty"`
+	UsageState    string `json:"usage_state,omitempty"`
 }
 
 // Result is the outcome of analyzing one session.

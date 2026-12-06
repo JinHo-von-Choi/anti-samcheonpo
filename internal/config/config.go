@@ -94,6 +94,8 @@ type Rollout struct {
 	// Only the user config can grant this; omission from a legacy shadow list
 	// does not enable a new rule after an upgrade.
 	RecommendRules []string `yaml:"recommend_rules" json:"recommend_rules"`
+	// SuppressStatusPrompt disables the answer-format hint at prompt time.
+	SuppressStatusPrompt bool `yaml:"suppress_status_prompt,omitempty" json:"suppress_status_prompt,omitempty"`
 }
 
 // Detectors holds thresholds; all are initial values tuned on the calibration set.
@@ -372,6 +374,7 @@ func Load(projectDir string) (Config, string, error) {
 		userEscalate := c.Rollout.EscalateMaxBlocks
 		userShadow := append([]string(nil), c.Rollout.ShadowRules...)
 		userRecommend := append([]string(nil), c.Rollout.RecommendRules...)
+		userSuppressStatusPrompt := c.Rollout.SuppressStatusPrompt
 		userTreeKRW := c.Swarm.TreeKRW
 		userBaseline := c.Verify.Baseline
 		userRules := make(map[string]string, len(c.Rollout.ValidatedRules))
@@ -405,6 +408,7 @@ func Load(projectDir string) (Config, string, error) {
 		}
 		if i == 1 {
 			c.Rollout.RecommendRules = userRecommend
+			c.Rollout.SuppressStatusPrompt = userSuppressStatusPrompt || c.Rollout.SuppressStatusPrompt
 			// Repository settings can restrict, but cannot grant, external access.
 			c.Privacy.ExternalJudge = allowExternal && c.Privacy.ExternalJudge
 			// Programs to run and destinations to send to belong to the user.

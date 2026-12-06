@@ -45,6 +45,6 @@ func mcodeChecks(dbPath string) []diagnostic {
 		checks = append(checks, diagnostic{"mcode_events", status, fmt.Sprintf(lang.T("마지막 mcode 사건: %s (현재 연결·안내 전달 증거는 아님)"), received)})
 	}
 	checks = append(checks, diagnostic{"mcode_delivery", "ok", lang.T("실행 전 차단, 도구 뒤 안내, 종료 보류 전달은 실제 mcode 0.6.13으로 확인함. 프롬프트 주입은 미검증이라 꺼 둠")})
-	checks = append(checks, diagnostic{"mcode_usage", "warning", lang.T("mcode 훅은 토큰 사용량을 주지 않아 비용은 미상으로 표시됩니다")})
+	checks = append(checks, diagnostic{"mcode_usage", "ok", lang.T("토큰은 세션 ID가 일치하는 MiniMax Code 원본에서 읽습니다. 원본이나 사용량 필드가 없으면 미확인입니다")})
 	return checks
 }

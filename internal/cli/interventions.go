@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/lang"
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/ledger"
 	"sort"
 	"time"
 
@@ -16,7 +17,7 @@ import (
 // proposed, emitted, delivered, acknowledged, effect observed, or censored.
 // Reaching a stage is not evidence that the prescription helped.
 func interventionsCmd() *cobra.Command {
-	var since, agent string
+	var since, agent, format, mode string
 	var byAgent, byArm, asJSON bool
 	var session, verdict string
 	c := &cobra.Command{
@@ -27,7 +28,7 @@ func interventionsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			db, err := openDB()
+			db, err := ledger.OpenReadOnly(dbPath())
 			if err != nil {
 				return err
 			}
@@ -40,6 +41,21 @@ func interventionsCmd() *cobra.Command {
 				enc := json.NewEncoder(cmd.OutOrStdout())
 				enc.SetIndent("", "  ")
 				return enc.Encode(traces)
+			}
+			if format == "json" && !asJSON && verdict == "" {
+				if mode != "all" && mode != "live" && mode != "audit" {
+					return fmt.Errorf("%s", lang.T("mode는 all, audit 또는 live"))
+				}
+				summary, err := db.InterventionSummary(cmd.Context(), t, agent, mode, byArm)
+				if err != nil {
+					return err
+				}
+				enc := json.NewEncoder(cmd.OutOrStdout())
+				enc.SetIndent("", "  ")
+				return enc.Encode(summary)
+			}
+			if format != "text" || mode != "all" {
+				return fmt.Errorf("%s", lang.T("집계 형식은 text 또는 json이며 --mode는 JSON 집계에 사용합니다"))
 			}
 			if asJSON || verdict != "" {
 				return fmt.Errorf("%s", lang.T("--json/--verdict에는 --session이 필요합니다"))
@@ -158,6 +174,8 @@ func interventionsCmd() *cobra.Command {
 	c.Flags().BoolVar(&asJSON, "json", false, lang.T("구조화된 개입 추적"))
 	c.Flags().StringVar(&since, "since", "30d", lang.T("기간"))
 	c.Flags().StringVar(&agent, "agent", "all", lang.T("에이전트 또는 all"))
+	c.Flags().StringVar(&format, "format", "text", lang.T("기간 집계 형식 (text | json)"))
+	c.Flags().StringVar(&mode, "mode", "all", lang.T("JSON 집계 대상 (all | live | audit)"))
 	c.Flags().BoolVar(&byAgent, "by-agent", false, lang.T("에이전트·규칙별 집계"))
 	c.Flags().BoolVar(&byArm, "by-arm", false, lang.T("실험 군별 집계"))
 	return c

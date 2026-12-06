@@ -9,6 +9,7 @@ import (
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/bgrun"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/event"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/fp"
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/sources"
 )
 
 // mcodeEvidence is what a MiniMax Code hook payload states about a call.
@@ -152,5 +153,81 @@ func applyMcodeResult(ev *event.Event, in HookInput, failure bool) {
 	ev.ResultFP = fp.ResultFP(ev.ExitCode, ev.ErrFPs, ev.FailedTests)
 	if ev.Reliability != nil {
 		ev.Reliability.SourceMissing = res.State == "unknown"
+	}
+}
+
+const mcodeUsageSummary = "model usage"
+
+// pollMcodeUsage uses the native messages stream for the exact session.
+// Usage is kept separate from tool results when the host supplies no reliable
+// link between the message's tokens and a particular call.
+func (s *Session) pollMcodeUsage(final bool) {
+	if final {
+		s.mcodeUsageMu.Lock()
+	} else if !s.mcodeUsageMu.TryLock() {
+		return
+	}
+	defer s.mcodeUsageMu.Unlock()
+	s.mu.Lock()
+	closed := s.closed
+	transcript := s.Transcript
+	s.mu.Unlock()
+	if closed && !final {
+		return
+	}
+	now := time.Now()
+	if s.mcodeUsage == nil {
+		if !final && now.Before(s.mcodeSearchAfter) {
+			return
+		}
+		s.mcodeSearchAfter = now.Add(10 * time.Second)
+		source := mcode.UsageSource(sources.MinimaxDir(), transcript, s.ID, now)
+		if source == "" {
+			s.mu.Lock()
+			s.mcodeUsageState = "native_source_missing"
+			s.mu.Unlock()
+			return
+		}
+		s.mcodeUsage = &mcode.LiveUsage{Path: source}
+		s.mcodeUsageSeen = map[string]bool{}
+		s.mu.Lock()
+		for _, ev := range s.eng.St.Events {
+			if ev.Summary == mcodeUsageSummary && ev.SourceRef != "" {
+				s.mcodeUsageSeen[ev.SourceRef] = true
+			}
+		}
+		s.mu.Unlock()
+	}
+	limit := int64(2 << 20)
+	if final {
+		limit = 8 << 20
+	}
+	records, pending, err := s.mcodeUsage.Poll(limit)
+	s.mu.Lock()
+	switch {
+	case err != nil || s.mcodeUsage.Incomplete() || final && pending:
+		s.mcodeUsageState = "native_usage_partial"
+	case len(records) > 0 || len(s.mcodeUsageSeen) > 0:
+		s.mcodeUsageState = "native_usage_observed"
+	default:
+		s.mcodeUsageState = "native_usage_missing"
+	}
+	s.mu.Unlock()
+	for _, r := range records {
+		if s.mcodeUsageSeen[r.Ref] {
+			continue
+		}
+		s.mcodeUsageSeen[r.Ref] = true
+		ev := &event.Event{Kind: event.KindMessage, TS: r.At, Summary: mcodeUsageSummary, SourceRef: r.Ref, Basis: "live", Usage: r.Usage}
+		s.mu.Lock()
+		if r.Usage.Model != "" {
+			s.parser.Session.Model = r.Usage.Model
+		}
+		s.parser.AddEvent(ev)
+		ev.CostMicroKRW, ev.Priced = s.prices.MicroKRW(ev.Usage, ev.TS)
+		sigs := s.eng.Observe(ev)
+		s.persistEvent(ev)
+		s.deliver(sigs)
+		s.mu.Unlock()
 	}
 }

@@ -148,7 +148,7 @@ func SpanReproach(start, seq, next int64, themes []string, verdicts []detect.Sig
 		case ev.Seq > start && ev.Seq < seq:
 			r.SpanMicro += ev.CostMicroKRW
 			r.SpanTokens += ev.Usage.Total()
-			if ev.Kind == event.KindMessage {
+			if ev.Kind == event.KindMessage && ev.Summary != mcodeUsageSummary {
 				r.DoneClaimed = detect.IsCompletionClaim(ev.Text)
 			}
 			if ev.Kind == event.KindTool && (ev.Mutating || ev.Category == event.CatProduce) {

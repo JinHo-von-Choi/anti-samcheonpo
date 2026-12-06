@@ -159,6 +159,14 @@ func Build(in Input) Receipt {
 	case "invalid":
 		r.Notices = append(r.Notices, lang.T("학습 규칙 파일 형식이 올바르지 않아 학습 규칙을 적용하지 않았다"))
 	}
+	switch in.Observation.UsageState {
+	case "native_source_missing":
+		r.Notices = append(r.Notices, lang.T("세션과 일치하는 MiniMax Code 원본을 찾지 못했습니다"))
+	case "native_usage_missing":
+		r.Notices = append(r.Notices, lang.T("MiniMax Code 원본에서 모델 사용량을 확인하지 못했습니다"))
+	case "native_usage_partial":
+		r.Notices = append(r.Notices, lang.T("MiniMax Code 원본 사용량이 일부만 집계됐을 수 있습니다"))
+	}
 	if billing.UsageObserved {
 		r.Notices = append(r.Notices, fmt.Sprintf(lang.T("API 단가 환산 · 단가 인식률 %d%%"), int(r.PriceCoverage*100+0.5)))
 	}

@@ -96,7 +96,7 @@ func ReferencePredictions(events []*event.Event, editThreshold int) []ReferenceP
 func ReviewConsensus(item ReviewItem, labels []Label) (string, string) {
 	votes := map[string]string{}
 	for _, l := range labels {
-		if l.Meta != nil || l.Session != item.Session || l.Start != item.Start || l.End != item.End || l.Labeler == "" {
+		if l.Meta != nil || l.ReviewRule != "" || l.Session != item.Session || l.Start != item.Start || l.End != item.End || l.Labeler == "" {
 			continue
 		}
 		vote := "unknown"

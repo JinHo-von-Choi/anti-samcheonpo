@@ -9,6 +9,7 @@ import (
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/config"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/policy"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/procgroup"
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/rulepack"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/sockpath"
 	"gopkg.in/yaml.v3"
 	"io"
@@ -16,6 +17,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"slices"
+
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/adapter"
 	"runtime"
 	"sync"
 	"syscall"
@@ -26,6 +31,9 @@ func monitorConfig(a Arm) (config.Config, error) {
 	c := config.Default()
 	if a.Monitor != "samcheonpo" || !filepath.IsAbs(a.MonitorExecutable) {
 		return c, errors.New("explicit monitor executable requires samcheonpo and an absolute binary path")
+	}
+	if a.RuleUnderTest != "" {
+		return singleRuleConfig(c, a)
 	}
 	mode := a.MonitorRollout
 	if mode == "" {
@@ -52,6 +60,73 @@ func monitorConfig(a Arm) (config.Config, error) {
 	c.Rollout.EscalateMaxBlocks = 0
 	c.Rollout.RecommendRules = append([]string(nil), a.RecommendRules...)
 	return c, nil
+}
+
+const vagueStatusRule = "s5.vague_status"
+
+func singleRuleConfig(c config.Config, a Arm) (config.Config, error) {
+	if a.MonitorRollout != "" || len(a.RecommendRules) != 0 || a.RulePack != "" ||
+		(a.RuleExposure != "observe" && a.RuleExposure != "product") {
+		return c, errors.New("single-rule experiments require observe and product exposure with no additional rollout or pack")
+	}
+	stop := slices.Contains([]string{"s5.unjustified_stop", vagueStatusRule, "s5.stop_with_work_left", "s5.abandoned_verification"}, a.RuleUnderTest)
+	if stop {
+		if !adapter.Profiles[a.Agent].Caps.BlockStop {
+			return c, errors.New("the benchmark host must support Stop holds")
+		}
+	} else if !policy.AdviceOnly(a.RuleUnderTest) || rulepack.IsLearned(a.RuleUnderTest) {
+		return c, errors.New("the experiment requires a built-in advisory or Stop rule")
+	}
+	if policy.ExplicitGuardrail(a.RuleUnderTest) {
+		return c, errors.New("explicit guardrails cannot be varied")
+	}
+	c.Rollout.Mode = "recommend"
+	c.Rollout.EscalateMaxBlocks = 0
+	c.Rollout.SuppressStatusPrompt = a.RuleUnderTest == vagueStatusRule
+	if !stop {
+		c.Rollout.RecommendRules = []string{a.RuleUnderTest}
+	}
+	c.Rollout.ShadowRules = slices.DeleteFunc(c.Rollout.ShadowRules, func(rule string) bool {
+		return rule == a.RuleUnderTest
+	})
+	if a.RuleExposure == "observe" {
+		c.Rollout.ShadowRules = append(c.Rollout.ShadowRules, a.RuleUnderTest)
+	}
+	return c, nil
+}
+
+func validateRuleExperiment(arms map[string]Arm) error {
+	targeted := false
+	for _, a := range arms {
+		targeted = targeted || a.RuleUnderTest != "" || a.RuleExposure != ""
+	}
+	if !targeted {
+		return nil
+	}
+	if len(arms) != 2 {
+		return errors.New("a single-rule experiment requires exactly two arms")
+	}
+	var base *Arm
+	exposures := map[string]bool{}
+	for _, a := range arms {
+		if a.RuleUnderTest == "" {
+			return errors.New("both arms must select the same rule")
+		}
+		if _, err := monitorConfig(a); err != nil {
+			return err
+		}
+		exposures[a.RuleExposure] = true
+		a.RuleExposure = ""
+		if base == nil {
+			base = &a
+		} else if !reflect.DeepEqual(*base, a) {
+			return errors.New("single-rule arms must differ only in rule exposure")
+		}
+	}
+	if !exposures["observe"] || !exposures["product"] {
+		return errors.New("single-rule arms require one observe and one product exposure")
+	}
+	return nil
 }
 
 // MonitorFingerprint returns the digest of what a trial monitor was.
@@ -181,7 +256,11 @@ func startTrialMonitor(a Arm, repo, home string, env []string, protected []strin
 	if err != nil {
 		return nil, "", "", "", err
 	}
-	cmd := exec.Command(snapshot, "daemon")
+	args := []string{"daemon"}
+	if cfg.Rollout.SuppressStatusPrompt {
+		args = append(args, "--require-status-prompt-suppression")
+	}
+	cmd := exec.Command(snapshot, args...)
 	cmd.Dir = repo
 	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdout, cmd.Stderr = log, log

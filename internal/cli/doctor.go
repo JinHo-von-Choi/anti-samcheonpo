@@ -98,6 +98,9 @@ func diagnose(agent, project, exe, db string, probe func(string) string, ping fu
 	if agent == "mcode" {
 		r.Checks = append(r.Checks, mcodeChecks(db)...)
 	}
+	if agent == "mcode" || agent == "agy" {
+		r.Checks = append(r.Checks, hostObservationCheck(db, agent))
+	}
 	if agent == "opencode" {
 		r.Checks = append(r.Checks, opencodeChecks(db)...)
 	}
@@ -198,7 +201,7 @@ func addLedgerUsage(r *doctorReport, path string) {
 	threshold := fmt.Sprintf(lang.T(". 보존 기준: 종료 %d일 지난 세션의 상세만 정리 대상이며 봉인·영수증·판정은 남는다"), ledger.PruneDays)
 	switch {
 	case mb >= 1024:
-		add("ledger_size", "warning", message+lang.T(". 원장은 계속 커지고 줄지 않는다")+threshold+lang.T(". samcheonpo compact로 빈 공간을 회수할 수 있다"))
+		add("ledger_size", "warning", message+lang.T(". 원장은 계속 커지고 줄지 않는다")+threshold+lang.T(". samcheonpo compact --report로 현재 빈 공간과 정리 대상을 확인할 수 있다"))
 	case mb >= 256:
 		add("ledger_size", "ok", message+threshold)
 	default:

@@ -30,11 +30,16 @@ func TestPruneKeepsSealAndReceipt(t *testing.T) {
 	}
 	ageObservation(t, db, r.Session.ID, time.Now().AddDate(0, 0, -PruneDays-1))
 
-	pr, err := db.Prune(time.Now().AddDate(0, 0, -PruneDays))
+	cutoff := time.Now().AddDate(0, 0, -PruneDays)
+	preview, _, err := db.PrunePreview(t.Context(), cutoff)
+	if err != nil || preview.Sessions != 1 || preview.Events != len(r.Session.Events) {
+		t.Fatalf("prune preview: %+v %v", preview, err)
+	}
+	pr, err := db.Prune(cutoff)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pr.Sessions != 1 || pr.Events == 0 {
+	if pr != preview {
 		t.Fatalf("prune report = %+v", pr)
 	}
 	events, err := db.EventsOf(r.Session.ID)

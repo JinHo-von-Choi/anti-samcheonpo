@@ -340,6 +340,55 @@ func TestStatusAnswerIsPlain(t *testing.T) {
 	}
 }
 
+func TestTextStopReplayUsesLiveRulePriority(t *testing.T) {
+	s, _ := reliabilitySession(t)
+	const request, answer = "다 했어?", "상태는 그대로입니다. 원하시면 바로 진행하겠습니다."
+	s.lastRequestText, s.userPrompts = request, 1
+	for _, gated := range []bool{false, true} {
+		for _, rule := range []string{RuleVagueStatus, RuleUnjustifiedStop} {
+			liveFired := false
+			for _, v := range s.outcomeAtStop(&event.Event{Text: answer}, false, gated) {
+				liveFired = liveFired || v.Rule == rule
+			}
+			replayFired, known := ReplayTextStop(rule, request, answer, gated)
+			if !known || replayFired != liveFired || liveFired != (!gated && rule == RuleVagueStatus) {
+				t.Fatalf("%s (gated=%t): live=%t replay=%t known=%t", rule, gated, liveFired, replayFired, known)
+			}
+		}
+	}
+	for _, answer := range []string{"계속 진행할까요?", "config.yml의 설정값은 무엇인가요?"} {
+		if _, known := ReplayTextStop(RuleUnjustifiedStop, "계속해", answer, false); known {
+			t.Fatalf("replayed a question requiring the original context: %s", answer)
+		}
+	}
+}
+
+func TestSuppressStatusPromptKeepsStopHold(t *testing.T) {
+	s, _ := reliabilitySession(t)
+	const request = "다 했어?"
+	if s.statusPromptLine(request) == "" {
+		t.Fatal("the default should advise at prompt time")
+	}
+	s.Cfg.Rollout.SuppressStatusPrompt = true
+	s.onPrompt(HookInput{Prompt: request})
+	if s.statusPromptLine(request) != "" {
+		t.Fatal("status prompt suppression still injects advice")
+	}
+	out := s.onStop(HookInput{LastMessage: "상태는 그대로입니다.", ObservedStop: true})
+	if !strings.Contains(string(out), `"decision":"block"`) {
+		t.Fatalf("status prompt suppression disabled the Stop hold: %s", out)
+	}
+	s.preWrites.Wait()
+	events, err := s.db.EventsOf(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := events[len(events)-1].StopObservation
+	if last == nil || last.OutcomeGated == nil || *last.OutcomeGated {
+		t.Fatalf("missing ungated Stop observation: %+v", last)
+	}
+}
+
 // What the user says after a judged turn end is counted by kind for each
 // rule: a scolding, a bare "go on", and "멈추는 게 맞아".
 func TestRepliesAfterJudgedStopsAreCounted(t *testing.T) {

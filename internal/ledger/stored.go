@@ -46,9 +46,9 @@ func encodeSnapshot(r *analyze.Result) ([]byte, error) {
 		snap.Events = append(snap.Events, &event.Event{
 			SessionID: ev.SessionID, Seq: ev.Seq, TS: ev.TS, Kind: ev.Kind,
 			Verification: ev.Verification, RequirementChanges: ev.RequirementChanges,
-			ResultObserved: ev.ResultObserved,
-			Execution:      ev.Execution,
-			Tool:           ev.Tool, RawTool: ev.RawTool, CmdFP: ev.CmdFP, Paths: ev.Paths,
+			ResultObserved: ev.ResultObserved, ObservedStop: ev.ObservedStop, StopObservation: ev.StopObservation,
+			Execution: ev.Execution,
+			Tool:      ev.Tool, RawTool: ev.RawTool, CmdFP: ev.CmdFP, Paths: ev.Paths,
 			WriteHashes: ev.WriteHashes, WSBefore: ev.WSBefore, WSAfter: ev.WSAfter,
 			ExitCode: ev.ExitCode, ErrFPs: ev.ErrFPs, FailedTests: ev.FailedTests,
 			ResultFP: ev.ResultFP, Usage: ev.Usage, CostMicroKRW: ev.CostMicroKRW,
@@ -160,8 +160,12 @@ func (d *DB) StoredResult(id string) (*analyze.Result, seal.Seal, error) {
 		FirstPrompt: first, Events: events,
 		QuotaUsedPct: quotaPct.Float64, QuotaKnown: quotaPct.Valid, QuotaWindowMin: int(quotaWin.Int64),
 	}
+	totals, err := d.BucketTotals([]string{full})
+	if err != nil {
+		return nil, seal.Seal{}, err
+	}
 	r := &analyze.Result{
-		Session: sess, Verdicts: verdicts, Totals: d.BucketTotals([]string{full})[full],
+		Session: sess, Verdicts: verdicts, Totals: totals[full],
 		Grade: grade, FormatOK: formatOK == 1, ContractHash: contractHash,
 		ConfigHash: sl.ConfigHash, PriceVersion: sl.PriceVersion,
 	}

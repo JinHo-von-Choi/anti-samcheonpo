@@ -82,7 +82,11 @@ func handoffCmd() *cobra.Command {
 				return nil
 			}
 			vs, _ := db.VerdictsOf(full)
-			bt := db.BucketTotals([]string{full})[full]
+			totals, err := db.BucketTotals([]string{full})
+			if err != nil {
+				return err
+			}
+			bt := totals[full]
 			var b strings.Builder
 			k, _, _ := contract.Load(wd)
 			if k != nil {

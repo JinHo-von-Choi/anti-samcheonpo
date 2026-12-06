@@ -21,7 +21,10 @@ type ClusterComparison struct {
 	Confidence        float64        `json:"confidence"`
 	SuccessDifference *eval.Interval `json:"success_difference_ci,omitempty"`
 	CostReduction     *eval.Interval `json:"cost_reduction_ci,omitempty"`
+	TokenReduction    *eval.Interval `json:"token_reduction_ci,omitempty"`
 	Reason            string         `json:"withheld_reason,omitempty"`
+	CostReason        string         `json:"cost_withheld_reason,omitempty"`
+	TokenReason       string         `json:"token_withheld_reason,omitempty"`
 }
 
 type pairedTrial struct{ base, other TrialResult }
@@ -37,9 +40,17 @@ func compareClusters(rows []TrialResult, base, arm string, comparisons int) Clus
 	metadata := map[string]string{}
 	taskHash := map[string]string{}
 	taskGroup := map[string]string{}
+	var ruleUnderTest string
 	for _, r := range rows {
 		if r.Arm != base && r.Arm != arm {
 			continue
+		}
+		if r.RuleUnderTest != "" {
+			if ruleUnderTest != "" && ruleUnderTest != r.RuleUnderTest {
+				c.Reason = "비교 시행의 대상 규칙이 일치하지 않음"
+				return c
+			}
+			ruleUnderTest = r.RuleUnderTest
 		}
 		if r.RunID == "" || r.Task == "" || r.TaskDigest == "" || r.GraderDigest == "" || !r.IndependentGrader || r.ProtocolVersion != "2" || r.AgentVersion == "" || r.Model == "" || r.PolicyVersion == "" || r.PriceVersion == "" || r.EvaluatorVersion == "" {
 			c.Reason = "실험 식별자·버전·독립 채점 근거 누락"
@@ -90,6 +101,22 @@ func compareClusters(rows []TrialResult, base, arm string, comparisons int) Clus
 			c.Reason = "짝이 없는 시행 블록; 누락 시행을 버리지 않음"
 			return c
 		}
+		if ruleUnderTest != "" || a.RuleExposure != "" || b.RuleExposure != "" {
+			if ruleUnderTest == "" || a.RuleUnderTest != ruleUnderTest || b.RuleUnderTest != ruleUnderTest || a.RuleExposure != "observe" ||
+				b.RuleExposure != "product" || a.MonitorBinarySHA256 == "" || a.MonitorBinarySHA256 != b.MonitorBinarySHA256 {
+				c.Reason = "규칙 개입 이외의 차이가 있거나 대조군 노출이 확인되지 않음"
+				return c
+			}
+			if a.MonitorObservedEvents <= 0 || b.MonitorObservedEvents <= 0 ||
+				a.MonitorObservationError != "" || b.MonitorObservationError != "" {
+				c.Reason = "양쪽 시행에서 해당 세션의 감시 연결을 확인하지 못함"
+				return c
+			}
+			if a.RuleUnderTest == vagueStatusRule && (!a.StatusPromptSuppressed || !b.StatusPromptSuppressed) {
+				c.Reason = "두 군의 프롬프트 안내 비활성화 확인이 없어 종료 보류 효과 판정 보류"
+				return c
+			}
+		}
 		if a.Seed != b.Seed {
 			c.Reason = "짝 시행의 seed 불일치"
 			return c
@@ -122,19 +149,23 @@ func compareClusters(rows []TrialResult, base, arm string, comparisons int) Clus
 			return a.Trial < b.Trial
 		})
 	}
-	costKnown := true
+	costKnown, usageKnown := true, true
 	for _, block := range by {
 		for _, r := range block {
-			if !r.CostKnown || r.TimedOut || r.MonitorKRW == nil || *r.MonitorKRW < 0 {
+			if !r.CostKnown || r.TimedOut || r.MonitorObservationError != "" || r.MonitorKRW == nil || *r.MonitorKRW < 0 {
 				costKnown = false
+			}
+			if !r.UsageKnown || r.TimedOut || r.MonitorObservationError != "" || r.MonitorUsage == nil {
+				usageKnown = false
 			}
 		}
 	}
 	rng := rand.New(rand.NewSource(c.Seed))
 	diffs := make([]float64, 0, c.Resamples)
 	reductions := make([]float64, 0, c.Resamples)
+	tokenReductions := make([]float64, 0, c.Resamples)
 	for draw := 0; draw < c.Resamples; draw++ {
-		var count, successA, successB, amountA, amountB float64
+		var count, successA, successB, amountA, amountB, tokensA, tokensB float64
 		for range names {
 			cluster := tasks[names[rng.Intn(len(names))]]
 			// Resample complete task clusters. Within-task repeats remain together.
@@ -150,11 +181,18 @@ func compareClusters(rows []TrialResult, base, arm string, comparisons int) Clus
 					amountA += float64(p.base.TotalKRW) + float64(*p.base.MonitorKRW)
 					amountB += float64(p.other.TotalKRW) + float64(*p.other.MonitorKRW)
 				}
+				if usageKnown {
+					tokensA += float64(p.base.Usage.Total()) + float64(p.base.MonitorUsage.Total())
+					tokensB += float64(p.other.Usage.Total()) + float64(p.other.MonitorUsage.Total())
+				}
 			}
 		}
 		diffs = append(diffs, (successB-successA)/count)
 		if costKnown && successA > 0 && successB > 0 && amountA > 0 {
 			reductions = append(reductions, 1-(amountB/successB)/(amountA/successA))
+		}
+		if usageKnown && successA > 0 && successB > 0 && tokensA > 0 {
+			tokenReductions = append(tokenReductions, 1-(tokensB/successB)/(tokensA/successA))
 		}
 	}
 	tail := (1 - c.Confidence) / 2
@@ -179,12 +217,19 @@ func compareClusters(rows []TrialResult, base, arm string, comparisons int) Clus
 		c.CostReduction = interval(reductions)
 		if c.CostReduction.Lo == c.CostReduction.Hi {
 			c.CostReduction = nil
-			c.Reason = "과제 간 비용 효과 분산을 추정할 수 없음"
+			c.CostReason = "과제 간 비용 효과 분산을 추정할 수 없음"
 		}
 	} else if !costKnown {
-		c.Reason = "에이전트/감시 비용 누락; 비용 구간 보류"
+		c.CostReason = "에이전트/감시 비용 누락; 비용 구간 보류"
 	} else {
-		c.Reason = "완료 0 또는 기준 비용 0인 재표집 포함; 비용 구간 보류"
+		c.CostReason = "완료 0 또는 기준 비용 0인 재표집 포함; 비용 구간 보류"
+	}
+	if len(tokenReductions) == c.Resamples {
+		c.TokenReduction = interval(tokenReductions)
+	} else if !usageKnown {
+		c.TokenReason = "에이전트/감시 사용량 누락; 토큰 구간 보류"
+	} else {
+		c.TokenReason = "완료 0 또는 기준 토큰 0인 재표집 포함; 토큰 구간 보류"
 	}
 	return c
 }

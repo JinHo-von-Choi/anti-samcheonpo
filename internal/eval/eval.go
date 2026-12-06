@@ -70,6 +70,8 @@ type Label struct {
 	Labeler            string `json:"labeler,omitempty"`
 	Meta               *Meta  `json:"meta,omitempty"`
 	ReviewSourceDigest string `json:"review_source_digest,omitempty"`
+	ReviewRule         string `json:"review_rule,omitempty"`
+	RuleVote           string `json:"rule_vote,omitempty"`
 	ReviewQueueDigest  string `json:"review_queue_digest,omitempty"`
 	// Source says who judged the span: "human" (the default) or
 	// "derived". It decides the trust tier the label counts in.
@@ -94,6 +96,12 @@ func (l Label) Tier() string {
 // evidence. A human label must not carry one, because a derivation would
 // claim a machine judged it.
 func (l Label) ValidateSource() error {
+	if l.ReviewRule != "" || l.RuleVote != "" {
+		if !SupportsRuleReview(l.ReviewRule) || !ValidRuleVote(l.RuleVote) || l.Tier() != LabelSourceHuman ||
+			l.ReviewSourceDigest == "" || l.ReviewQueueDigest == "" || l.Meta != nil {
+			return errors.New(lang.T("규칙 라벨에는 사람 검토와 고정 큐 근거가 필요합니다"))
+		}
+	}
 	switch l.Tier() {
 	case LabelSourceHuman:
 		if l.Derivation != nil {

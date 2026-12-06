@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/contract"
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/hookclient"
 )
 
 // The messages a session delivers switch with the language the user writes in.
@@ -84,5 +87,54 @@ func TestFullSuiteBudgetIsEnforcedBeforeTheRun(t *testing.T) {
 	h.shell("i", "ls", "a.txt", 0)
 	if out := h.shell("j", "go test ./...", "ok", 0); denied(out) {
 		t.Fatalf("a refused run that returned nothing does not use the allowance: %v", out)
+	}
+}
+
+func TestAcceptedSuiteWireAllowsChangedInputsOnce(t *testing.T) {
+	h := startDaemon(t)
+	yml := filepath.Join(h.proj, ".samcheonpo.yml")
+	config, err := os.ReadFile(yml)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(yml, []byte(strings.Replace(string(config), "full_checks_per_request: 0", "full_checks_per_request: 1", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(contract.Dir(h.proj), 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw := "goal: src/a.py의 값을 바꾼다\ndone:\n  - id: all\n    check: go test ./...\n    pure: true\n"
+	if err = os.WriteFile(contract.Path(h.proj), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h.send("UserPromptSubmit", map[string]any{"prompt": "계약대로 src/a.py를 수정해 줘"})
+	if out, stderr, ok := hookclient.Query("Command", CommandInput{Name: "accept", Root: h.proj, Session: "sess-1"}, 5*time.Second); !ok || stderr != "" {
+		t.Fatalf("accept: %q %q", out, stderr)
+	}
+	denied := func(out map[string]any) bool {
+		hs, _ := out["hookSpecificOutput"].(map[string]any)
+		return hs["permissionDecision"] == "deny"
+	}
+	if out := h.shell("before", "go test ./...", "ok", 0); denied(out) {
+		t.Fatalf("first suite: %v", out)
+	}
+	generation := h.workspaceGeneration()
+	path := filepath.Join(h.proj, "src", "a.py")
+	edit := map[string]any{"tool_name": "Write", "tool_use_id": "change",
+		"tool_input": map[string]any{"file_path": path, "content": "x = 2\n"}}
+	if out := h.send("PreToolUse", edit); denied(out) {
+		t.Fatalf("source edit: %v", out)
+	}
+	if err := os.WriteFile(path, []byte("x = 2\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	edit["tool_response"] = map[string]any{"type": "update"}
+	h.send("PostToolUse", edit)
+	h.settleWorkspace(generation)
+	if out := h.shell("after", "go test ./...", "ok", 0); denied(out) {
+		t.Fatalf("required check after edit: %v", out)
+	}
+	if out := h.shell("duplicate", "go test ./...", "ok", 0); !denied(out) {
+		t.Fatalf("repeat on unchanged input: %v", out)
 	}
 }

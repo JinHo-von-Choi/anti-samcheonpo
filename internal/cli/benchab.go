@@ -8,7 +8,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -82,7 +81,7 @@ func benchABCmd() *cobra.Command {
 
 func benchReportCmd() *cobra.Command {
 	var baseline, format string
-	var margin, goal float64
+	var margin, goal, tokenGoal float64
 	var check bool
 	c := &cobra.Command{
 		Use:          lang.T("report <결과.jsonl>..."),
@@ -123,10 +122,22 @@ func benchReportCmd() *cobra.Command {
 			if err := bench.ValidateRows(rows); err != nil {
 				return err
 			}
-			if math.IsNaN(margin) || math.IsNaN(goal) || margin < 0 || margin > 1 || goal < 0 || goal > 1 {
+			if math.IsNaN(margin) || math.IsNaN(goal) || math.IsNaN(tokenGoal) || margin < 0 || margin > 1 || goal < 0 || goal > 1 ||
+				cmd.Flags().Changed("token-goal") && (tokenGoal < 0 || tokenGoal > 1) {
 				return fmt.Errorf("%s", lang.T("판정 기준은 0~1 범위여야 한다"))
 			}
 			ss := bench.SummarizeWithGates(rows, baseline, margin, goal)
+			checkTokens := cmd.Flags().Changed("token-goal")
+			if checkTokens {
+				for i := range ss {
+					s := &ss[i]
+					s.TokenGoalThreshold = &tokenGoal
+					if s.Comparison != nil && s.Comparison.TokenReduction != nil {
+						passed := s.Comparison.TokenReduction.Lo >= tokenGoal
+						s.MeetsTokenGoal = &passed
+					}
+				}
+			}
 			gateErr := func() error {
 				if !check {
 					return nil
@@ -137,11 +148,15 @@ func benchReportCmd() *cobra.Command {
 						continue
 					}
 					comparisons++
-					if s.NonInferior == nil || s.MeetsCostGoal == nil {
+					met := s.MeetsCostGoal
+					if checkTokens {
+						met = s.MeetsTokenGoal
+					}
+					if s.NonInferior == nil || met == nil {
 						return fmt.Errorf(lang.T("%s: 근거 부족으로 효과 판정 보류"), s.Arm)
 					}
-					if !*s.NonInferior || !*s.MeetsCostGoal {
-						return fmt.Errorf(lang.T("%s: 사전 지정 성공률·총비용 기준 미충족"), s.Arm)
+					if !*s.NonInferior || !*met {
+						return fmt.Errorf(lang.T("%s: 사전 지정 완료율 또는 완료당 사용량 기준 미충족"), s.Arm)
 					}
 				}
 				if comparisons == 0 {
@@ -154,13 +169,18 @@ func benchReportCmd() *cobra.Command {
 				fmt.Fprintln(cmd.OutOrStdout(), string(b))
 				return gateErr()
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), lang.T("사전 기준: 성공률 허용 감소 %.1f%%p · 감시 포함 완료당 비용 절감 %.1f%%\n"), margin*100, goal*100)
-			fmt.Fprint(cmd.OutOrStdout(), strings.Replace(bench.Markdown(ss), lang.T("비용 20% 절감"), lang.T("비용 기준 충족"), 1))
+			if checkTokens {
+				fmt.Fprintf(cmd.OutOrStdout(), lang.T("사전 기준: 성공률 허용 감소 %.1f%%p · 감시 포함 완료당 토큰 절감 %.1f%%\n"), margin*100, tokenGoal*100)
+			} else {
+				fmt.Fprintf(cmd.OutOrStdout(), lang.T("사전 기준: 성공률 허용 감소 %.1f%%p · 감시 포함 완료당 비용 절감 %.1f%%\n"), margin*100, goal*100)
+			}
+			fmt.Fprint(cmd.OutOrStdout(), bench.Markdown(ss))
 			return gateErr()
 		},
 	}
 	c.Flags().Float64Var(&margin, "success-margin", 0.02, lang.T("사전 지정 성공률 비열등 허용 감소(비율)"))
 	c.Flags().Float64Var(&goal, "cost-goal", 0.15, lang.T("사전 지정 감시 포함 완료당 비용 최소 절감(비율)"))
+	c.Flags().Float64Var(&tokenGoal, "token-goal", 0, lang.T("--check에서 원화 대신 감시 포함 완료당 토큰 최소 절감(비율)"))
 	c.Flags().BoolVar(&check, "check", false, lang.T("근거 부족·효과 기준 미충족이면 실패 종료"))
 	c.Flags().StringVar(&baseline, "baseline", "off", lang.T("기준 실행 방식"))
 	c.Flags().StringVar(&format, "format", "md", "md | json")

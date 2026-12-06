@@ -26,7 +26,7 @@ func labelCmd() *cobra.Command {
 	var labeler, dir, queuePath string
 	var page int
 	var start, end int64
-	var symptom, justified, outcome, note string
+	var symptom, justified, outcome, note, ruleVote string
 	c := &cobra.Command{
 		Use:   "label <session-id>",
 		Short: lang.T("평가용 구간 표시"),
@@ -86,11 +86,11 @@ func labelCmd() *cobra.Command {
 				}
 			}
 			w := cmd.OutOrStdout()
-			if cmd.Flags().Changed("start") || cmd.Flags().Changed("end") || cmd.Flags().Changed("symptom") {
-				if !cmd.Flags().Changed("start") || !cmd.Flags().Changed("end") || symptom == "" || start < 0 || end < start {
+			if cmd.Flags().Changed("start") || cmd.Flags().Changed("end") || cmd.Flags().Changed("symptom") || cmd.Flags().Changed("rule-vote") {
+				if !cmd.Flags().Changed("start") || !cmd.Flags().Changed("end") || symptom == "" && ruleVote == "" || start < 0 || end < start {
 					return fmt.Errorf("%s", lang.T("--start --end --symptom을 함께 지정"))
 				}
-				if symptom != "none" && (len(symptom) != 2 || symptom[0] != 'S' || symptom[1] < '1' || symptom[1] > '8') {
+				if symptom != "" && symptom != "none" && (len(symptom) != 2 || symptom[0] != 'S' || symptom[1] < '1' || symptom[1] > '8') {
 					return fmt.Errorf("%s", lang.T("증상은 S1~S8 또는 none"))
 				}
 				if justified != "" && justified != "yes" && justified != "no" && justified != "unsure" {
@@ -107,15 +107,26 @@ func labelCmd() *cobra.Command {
 				if !foundStart || !foundEnd {
 					return fmt.Errorf("%s", lang.T("원장에 없는 이벤트 구간"))
 				}
-				var reviewSource, reviewQueue string
+				var reviewSource, reviewQueue, reviewRule string
+				if ruleVote != "" && symptom != "" {
+					return fmt.Errorf("%s", lang.T("규칙 판정에는 --symptom 대신 --rule-vote를 사용합니다"))
+				}
+				if ruleVote != "" && queuePath == "" {
+					return fmt.Errorf("%s", lang.T("--rule-vote는 규칙별 --queue가 필요합니다"))
+				}
 				if queuePath != "" {
 					q, err := eval.LoadReviewQueue(queuePath)
 					if err != nil {
 						return err
 					}
+					reviewRule = q.TargetRule
+					if (reviewRule != "" && !eval.ValidRuleVote(ruleVote)) || (reviewRule == "" && ruleVote != "") {
+						return fmt.Errorf("%s", lang.T("규칙별 검토에는 --rule-vote positive|negative|unsure를 지정합니다"))
+					}
 					matched := false
+					digest := eval.ReviewSourceDigest(evs)
 					for _, item := range q.Items {
-						if item.Session != full || item.Start != start || item.End != end || item.SourceDigest != eval.ReviewSourceDigest(evs) {
+						if item.Session != full || item.Start != start || item.End != end || item.SourceDigest != digest {
 							continue
 						}
 						if item.NativeSourceSHA256 != "" {
@@ -136,9 +147,9 @@ func labelCmd() *cobra.Command {
 					}
 				}
 				meta.Reviewed = false
-				l := eval.Label{Session: full, Start: start, End: end, Symptom: symptom, Justified: justified, Outcome: outcome, Note: note, Labeler: labeler, ReviewSourceDigest: reviewSource, ReviewQueueDigest: reviewQueue}
+				l := eval.Label{Session: full, Start: start, End: end, Symptom: symptom, Justified: justified, Outcome: outcome, Note: note, Labeler: labeler, ReviewSourceDigest: reviewSource, ReviewQueueDigest: reviewQueue, ReviewRule: reviewRule, RuleVote: ruleVote}
 				for _, old := range labels {
-					if old.Start == l.Start && old.End == l.End && old.Symptom == l.Symptom {
+					if labelReviewKey(old) == labelReviewKey(l) && old.Symptom == l.Symptom {
 						return fmt.Errorf("%s", lang.T("같은 구간·증상 라벨이 이미 존재"))
 					}
 				}
@@ -225,9 +236,23 @@ func labelCmd() *cobra.Command {
 	c.Flags().StringVar(&note, "note", "", lang.T("사람 관측 메모"))
 	c.Flags().StringVar(&labeler, "labeler", "", lang.T("표시자 이름"))
 	c.Flags().StringVar(&dir, "dir", "labels", lang.T("표시 파일 디렉터리"))
-	c.Flags().StringVar(&queuePath, "queue", "", lang.T("고정 검토 큐; 원장·원본·구간 검증 후 답변에 결속"))
+	c.Flags().StringVar(&queuePath, "queue", "", lang.T("고정 검토 큐"))
+	c.Flags().StringVar(&ruleVote, "rule-vote", "", lang.T("고정 규칙 구간의 사람 판정 (positive | negative | unsure)"))
 	c.Flags().IntVar(&page, "page", 40, lang.T("한 쪽 이벤트 수"))
 	return c
+}
+
+type reviewKey struct {
+	start, end          int64
+	rule, source, queue string
+}
+
+func labelReviewKey(l eval.Label) reviewKey {
+	key := reviewKey{start: l.Start, end: l.End, rule: l.ReviewRule}
+	if l.ReviewRule != "" {
+		key.source, key.queue = l.ReviewSourceDigest, l.ReviewQueueDigest
+	}
+	return key
 }
 
 func saveLabels(out, sid, labeler string, labels []eval.Label, meta *eval.Meta, original []byte, w io.Writer) error {
@@ -246,7 +271,7 @@ func saveLabels(out, sid, labeler string, labels []eval.Label, meta *eval.Meta, 
 	}
 	// Existing votes loaded from this file may be preserved, but a new vote
 	// must not duplicate a web/legacy-file vote under the same reviewer ID.
-	oldIntervals := map[[2]int64]bool{}
+	oldIntervals := map[reviewKey]bool{}
 	for _, line := range strings.Split(string(original), "\n") {
 		var l eval.Label
 		if strings.TrimSpace(line) == "" {
@@ -256,16 +281,16 @@ func saveLabels(out, sid, labeler string, labels []eval.Label, meta *eval.Meta, 
 			return fmt.Errorf(lang.T("기존 검토 파일 파싱 실패: %w"), err)
 		}
 		if l.Meta == nil {
-			oldIntervals[[2]int64{l.Start, l.End}] = true
+			oldIntervals[labelReviewKey(l)] = true
 		}
 	}
 	all, err := eval.LoadLabels(root)
 	if err != nil {
 		return err
 	}
-	seen := map[[2]int64]bool{}
+	seen := map[reviewKey]bool{}
 	for _, l := range labels {
-		key := [2]int64{l.Start, l.End}
+		key := labelReviewKey(l)
 		if seen[key] {
 			return fmt.Errorf("%s", lang.T("같은 검토자의 구간 답변이 중복됩니다"))
 		}
@@ -274,7 +299,7 @@ func saveLabels(out, sid, labeler string, labels []eval.Label, meta *eval.Meta, 
 			continue
 		}
 		for _, old := range all {
-			if old.Meta == nil && old.Session == sid && old.Labeler == labeler && old.Start == l.Start && old.End == l.End {
+			if old.Meta == nil && old.Session == sid && old.Labeler == labeler && labelReviewKey(old) == key {
 				return fmt.Errorf("%s", lang.T("이 검토자는 같은 구간을 이미 제출했습니다"))
 			}
 		}

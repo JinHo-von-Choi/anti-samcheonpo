@@ -114,3 +114,28 @@ func TestReportPriceBasisAndLegacyMetadata(t *testing.T) {
 		}
 	}
 }
+
+func TestReportPreservesSummaryWithoutEventDetail(t *testing.T) {
+	t.Setenv("SAMCHEONPO_HOME", t.TempDir())
+	db, err := openDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertLive("retained", "codex", t.TempDir(), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE session SET total_tokens=100,total_micro_krw=2000000 WHERE id='retained'`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	cmd := reportCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"--since", "all", "--mode", "live"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "codex live 1 2원 원화 미확인 미확인 100.0%") {
+		t.Fatalf("retained summary reported as missing or zero: %s", out.String())
+	}
+}

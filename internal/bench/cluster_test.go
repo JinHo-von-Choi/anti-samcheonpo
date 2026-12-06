@@ -2,8 +2,11 @@ package bench
 
 import (
 	"fmt"
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/event"
 	"math"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -78,7 +81,7 @@ func TestClusterWithholdsUnknownDegenerateAndCorrelatedSamples(t *testing.T) {
 				}
 			}
 			got := compareClusters(rows, "off", "on", 1)
-			if got.CostReduction != nil || got.Reason == "" {
+			if got.CostReduction != nil || (got.Reason == "" && got.CostReason == "") {
 				t.Fatalf("invalid inference: %+v", got)
 			}
 		})
@@ -135,5 +138,113 @@ func TestClusterCountsSourceEventGroupsNotVariants(t *testing.T) {
 	rows[0].Group = "other"
 	if got := compareClusters(rows, "off", "on", 1); got.Reason == "" || got.Tasks != 0 {
 		t.Fatalf("a task whose group changes between trials is rejected: %+v", got)
+	}
+}
+
+func TestClusterTokenReductionDoesNotUsePriceCoverage(t *testing.T) {
+	rows := clusterRows()
+	for i := range rows {
+		rows[i].Usage = event.Usage{In: rows[i].TotalKRW}
+		rows[i].UsageKnown = true
+		rows[i].CostKnown = false
+		rows[i].MonitorUsage = &event.Usage{In: 3}
+	}
+	c := compareClusters(rows, "off", "on", 1)
+	if c.CostReduction != nil || c.TokenReduction == nil || c.TokenReduction.Lo < .2 {
+		t.Fatalf("%+v", c)
+	}
+	goal := .2
+	render := func(c ClusterComparison) string {
+		return Markdown([]ArmSummary{{Arm: "on", TokenGoalThreshold: &goal, Comparison: &c}})
+	}
+	if md := render(c); c.CostReason == "" || c.TokenReason != "" || strings.Contains(md, c.CostReason) {
+		t.Fatalf("cost reason leaked into token report: %s", md)
+	}
+	rows[0].MonitorObservationError = "attachment not verified"
+	c = compareClusters(rows, "off", "on", 1)
+	if md := render(c); c.TokenReduction != nil || c.TokenReason == "" || !strings.Contains(md, c.TokenReason) {
+		t.Fatalf("unverified monitor usage accepted or reason omitted: %s", md)
+	}
+	rows[0].MonitorObservationError = ""
+	rows[0].MonitorUsage = nil
+	if c := compareClusters(rows, "off", "on", 1); c.TokenReduction != nil {
+		t.Fatal("missing monitor usage accepted")
+	}
+}
+
+func TestSingleRuleExperimentValidatesUnchangedConditions(t *testing.T) {
+	a := Arm{Agent: "claude", AgentVersion: "2", Monitor: "samcheonpo", MonitorExecutable: "/samcheonpo",
+		Cmd: []string{"claude"}, RuleUnderTest: "s1.explicit_waiting", RuleExposure: "observe"}
+	b := a
+	b.RuleExposure = "product"
+	if err := validateRuleExperiment(map[string]Arm{"shadow": a, "on": b}); err != nil {
+		t.Fatal(err)
+	}
+	b.AgentVersion = "3"
+	if err := validateRuleExperiment(map[string]Arm{"shadow": a, "on": b}); err == nil {
+		t.Fatal("different host versions accepted")
+	}
+}
+
+func TestVagueStatusExperimentIsolatesTheStopHold(t *testing.T) {
+	a := Arm{Agent: "claude", Monitor: "samcheonpo", MonitorExecutable: "/samcheonpo", RuleUnderTest: vagueStatusRule}
+	for _, exposure := range []string{"observe", "product"} {
+		a.RuleExposure = exposure
+		cfg, err := monitorConfig(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !cfg.Rollout.SuppressStatusPrompt || slices.Contains(cfg.Rollout.ShadowRules, vagueStatusRule) != (exposure == "observe") {
+			t.Fatalf("%s: %+v", exposure, cfg.Rollout)
+		}
+	}
+	rows := clusterRows()
+	for i := range rows {
+		r := &rows[i]
+		r.RuleUnderTest, r.MonitorBinarySHA256 = vagueStatusRule, "same-build"
+		r.MonitorObservedEvents = 1
+		r.RuleExposure = "product"
+		if r.Arm == "off" {
+			r.RuleExposure = "observe"
+		}
+	}
+	if got := compareClusters(rows, "off", "on", 1); got.SuccessDifference != nil || got.Reason == "" {
+		t.Fatalf("accepted historical trials without prompt suppression: %+v", got)
+	}
+	for i := range rows {
+		rows[i].StatusPromptSuppressed = true
+	}
+	if got := compareClusters(rows, "off", "on", 1); got.SuccessDifference == nil {
+		t.Fatalf("rejected trials with prompt suppression in both arms: %+v", got)
+	}
+	withoutAttachment := slices.Clone(rows)
+	withoutAttachment[0].MonitorObservedEvents = 0
+	if got := compareClusters(withoutAttachment, "off", "on", 1); got.SuccessDifference != nil || got.Reason == "" {
+		t.Fatalf("accepted a trial without monitor attachment: %+v", got)
+	}
+	mixed := slices.Clone(rows)
+	for i := range mixed[:2] {
+		mixed[i].RuleUnderTest, mixed[i].RuleExposure = "", ""
+	}
+	if got := compareClusters(mixed, "off", "on", 1); got.SuccessDifference != nil || got.Reason == "" {
+		t.Fatalf("accepted an unlabeled pair in the single-rule comparison: %+v", got)
+	}
+}
+
+func TestClusterTokenReductionPreservesConstantMeasuredSavings(t *testing.T) {
+	rows := clusterRows()
+	for i := range rows {
+		r := &rows[i]
+		r.Verified = true
+		r.UsageKnown = true
+		r.MonitorUsage = &event.Usage{}
+		r.Usage.In = 100
+		if r.Arm == "on" {
+			r.Usage.In = 70
+		}
+	}
+	r := compareClusters(rows, "off", "on", 1)
+	if r.TokenReduction == nil || math.Abs(r.TokenReduction.Lo-.3) > 1e-12 || r.TokenReduction.Lo != r.TokenReduction.Hi {
+		t.Fatalf("constant measured savings lost: %+v", r)
 	}
 }

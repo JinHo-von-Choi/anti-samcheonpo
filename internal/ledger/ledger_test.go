@@ -105,7 +105,11 @@ func TestSaveAndAggregate(t *testing.T) {
 	if n != len(r.Session.Events) {
 		t.Fatalf("event rows %d, want %d", n, len(r.Session.Events))
 	}
-	bt := d.BucketTotals([]string{r.Session.ID})[r.Session.ID]
+	totals, err := d.BucketTotals([]string{r.Session.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bt := totals[r.Session.ID]
 	if bt.Micro != r.Totals.Micro || bt.Tokens != r.Totals.Tokens {
 		t.Errorf("stored totals %d/%d differ from analysis %d/%d", bt.Micro, bt.Tokens, r.Totals.Micro, r.Totals.Tokens)
 	}

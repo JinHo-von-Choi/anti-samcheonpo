@@ -1,6 +1,8 @@
 package ledger
 
 import (
+	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"time"
@@ -86,41 +88,64 @@ type PruneReport struct {
 	Observations int
 }
 
-// Prune removes the bulk rows of sessions that were closed long ago.
-//
-// The seal, the receipt snapshot and the verdicts stay: they are the
-// record, and a receipt must still verify against its seal after the
-// cleanup. What goes is the event-level detail of old sessions, which is
-// what fills the file.
-//
-// A session whose analysis was never stored is not pruned. Its events are
-// the only copy of what was observed, and nothing would be left to show for
-// them. A session that is still observed is not pruned either.
+const pruneSessions = `SELECT o.session_id FROM session_observation o
+	WHERE o.close_reason <> ? AND o.closed_at IS NOT NULL AND o.closed_at < ?
+	AND EXISTS (SELECT 1 FROM receipt_snapshot rs WHERE rs.session_id = o.session_id)`
+
+// PrunePreview counts the rows eligible for pruning and existing free pages.
+func (d *DB) PrunePreview(ctx context.Context, olderThan time.Time) (PruneReport, int64, error) {
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return PruneReport{}, 0, err
+	}
+	defer tx.Rollback()
+	var r PruneReport
+	var free int64
+	if err = tx.QueryRowContext(ctx, `SELECT freelist_count * page_size FROM pragma_freelist_count,pragma_page_size`).Scan(&free); err != nil {
+		return r, 0, err
+	}
+	if !olderThan.IsZero() {
+		err = tx.QueryRowContext(ctx, `WITH eligible AS MATERIALIZED (`+pruneSessions+`)
+			SELECT (SELECT COUNT(*) FROM eligible),
+			       (SELECT COUNT(*) FROM event WHERE session_id IN (SELECT session_id FROM eligible)),
+			       (SELECT COUNT(*) FROM event_observation WHERE session_id IN (SELECT session_id FROM eligible))`,
+			ObservationOpen, ts(olderThan)).Scan(&r.Sessions, &r.Events, &r.Observations)
+		if err != nil {
+			return r, 0, err
+		}
+	}
+	return r, free, tx.Commit()
+}
+
+// Prune removes only event detail for closed sessions with a stored receipt.
+// Both detail tables are pruned in the same transaction.
 func (d *DB) Prune(olderThan time.Time) (PruneReport, error) {
 	var r PruneReport
-	// Only sessions whose observation was closed before the cutoff, that
-	// are not being observed any more, and that have a stored analysis.
-	const old = `SELECT o.session_id FROM session_observation o
-		WHERE o.close_reason <> ? AND o.closed_at IS NOT NULL AND o.closed_at < ?
-		AND EXISTS (SELECT 1 FROM receipt_snapshot rs WHERE rs.session_id = o.session_id)`
-	if err := d.QueryRow(`SELECT COUNT(*) FROM (`+old+`)`, ObservationOpen, ts(olderThan)).Scan(&r.Sessions); err != nil {
-		return r, err
-	}
-	// The observation rows carry only reason codes and fingerprints, so
-	// they go first: they are the larger share and hold the least.
-	res, err := d.Exec(`DELETE FROM event_observation WHERE session_id IN (`+old+`)`, ObservationOpen, ts(olderThan))
+	tx, err := d.Begin()
 	if err != nil {
 		return r, err
 	}
-	if n, err := res.RowsAffected(); err == nil {
-		r.Observations = int(n)
-	}
-	res, err = d.Exec(`DELETE FROM event WHERE session_id IN (`+old+`)`, ObservationOpen, ts(olderThan))
-	if err != nil {
+	defer tx.Rollback()
+	args := []any{ObservationOpen, ts(olderThan)}
+	if err = tx.QueryRow(`SELECT COUNT(*) FROM (`+pruneSessions+`)`, args...).Scan(&r.Sessions); err != nil {
 		return r, err
 	}
-	if n, err := res.RowsAffected(); err == nil {
-		r.Events = int(n)
+	for _, table := range []struct {
+		name  string
+		count *int
+	}{{"event_observation", &r.Observations}, {"event", &r.Events}} {
+		result, err := tx.Exec(`DELETE FROM `+table.name+` WHERE session_id IN (`+pruneSessions+`)`, args...)
+		if err != nil {
+			return PruneReport{}, err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return PruneReport{}, err
+		}
+		*table.count = int(n)
+	}
+	if err = tx.Commit(); err != nil {
+		return PruneReport{}, err
 	}
 	return r, nil
 }

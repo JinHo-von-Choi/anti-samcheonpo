@@ -265,7 +265,7 @@ func desiredNext(rule string, events []*event.Event, from, to int64) bool {
 				return true
 			}
 			sawVerify = sawVerify || ev.Category == event.CatVerify
-			sawAnswer = sawAnswer || ev.Kind == event.KindMessage
+			sawAnswer = sawAnswer || ev.Kind == event.KindMessage && ev.Summary != mcodeUsageSummary
 		}
 	}
 	return repeat && sawAnswer && !sawVerify

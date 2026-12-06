@@ -19,6 +19,7 @@ import (
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/adapter"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/adapter/claude"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/adapter/codex"
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/adapter/mcode"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/alignment"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/analyze"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/assessment"
@@ -162,26 +163,31 @@ type Session struct {
 	// hostProc and hostStart name the agent process the session's hooks
 	// first ran under, by its ID and start time; 0 when it is not known.
 	// The daemon closes the session soon after that process ends.
-	hostProc        int
-	hostStart       int64
-	codexPosted     map[string]bool
-	msgEvents       map[string]*event.Event // message id -> event holding tool-less usage
-	caps            adapter.Caps
-	judge           judge.Judge
-	judging         bool
-	drifts          int // consecutive drift judgements
-	toolsSinceJudge int
-	cx              *codex.Tracker
-	sinceTokens     []*event.Event                  // calls since the last usage record (codex, plugins)
-	usageTargets    map[string][]*event.Event       // plugin message id -> calls its usage belongs to
-	usageSeen       map[string]event.Usage          // plugin message id -> usage already attributed
-	awaiting        map[string]*event.Event         // pre-tool events still waiting for a result
-	flushed         map[string]bool                 // calls closed at a turn boundary without a result
-	shell           map[string]bool                 // running shell tool ids
-	shellBefore     map[string]map[string]fileState // test files a running shell call writes, before it ran
-	baseline        baselineState                   // baseline comparisons of passing checks
-	baselineWG      sync.WaitGroup                  // comparisons still running, awaited by the receipt
-	pinCheck        struct {
+	hostProc         int
+	hostStart        int64
+	codexPosted      map[string]bool
+	msgEvents        map[string]*event.Event // message id -> event holding tool-less usage
+	caps             adapter.Caps
+	judge            judge.Judge
+	judging          bool
+	drifts           int // consecutive drift judgements
+	toolsSinceJudge  int
+	cx               *codex.Tracker
+	sinceTokens      []*event.Event            // calls since the last usage record (codex, plugins)
+	usageTargets     map[string][]*event.Event // plugin message id -> calls its usage belongs to
+	mcodeUsageMu     sync.Mutex
+	mcodeUsage       *mcode.LiveUsage
+	mcodeUsageSeen   map[string]bool
+	mcodeSearchAfter time.Time
+	mcodeUsageState  string
+	usageSeen        map[string]event.Usage          // plugin message id -> usage already attributed
+	awaiting         map[string]*event.Event         // pre-tool events still waiting for a result
+	flushed          map[string]bool                 // calls closed at a turn boundary without a result
+	shell            map[string]bool                 // running shell tool ids
+	shellBefore      map[string]map[string]fileState // test files a running shell call writes, before it ran
+	baseline         baselineState                   // baseline comparisons of passing checks
+	baselineWG       sync.WaitGroup                  // comparisons still running, awaited by the receipt
+	pinCheck         struct {
 		accepted time.Time
 		gen      uint64
 		at       time.Time
@@ -308,10 +314,7 @@ func newSession(id, agent, root, transcript string, db *ledger.DB, prices *cost.
 	if transcript != "" {
 		switch agent {
 		case "cursor", "mcode":
-			// Cursor transcripts do not carry the Claude usage schema. The
-			// mcode transcript path names a file outside the session store
-			// that was gone when its hooks were captured, so its usage stays
-			// unknown instead of being read from a transcript that may not exist.
+			// These hosts use a native format rather than the Claude stream.
 		case "codex":
 			s.cx = codex.NewTracker(transcript)
 			s.parser.Session.Model = s.cx.Model
@@ -557,6 +560,7 @@ func (s *Session) setContract(c *contract.Contract, acc contract.Acceptance) {
 		s.temporalStart = time.Now()
 		if s.eng != nil {
 			s.eng.ResetReliability()
+			s.eng.ResetContractSuiteRuns()
 		}
 	}
 	s.c, s.acc = c, acc
@@ -1204,6 +1208,10 @@ func (s *Session) pollUsage() {
 }
 
 func (s *Session) pollUsageMode(final bool) {
+	if s.Agent == "mcode" {
+		s.pollMcodeUsage(final)
+		return
+	}
 	if s.cx != nil {
 		s.pollCodexMode(final)
 		return
@@ -1449,7 +1457,7 @@ func (s *Session) analyzeSession(snapshot bool) *analyze.Result {
 		res = analyze.Finalize(sess, s.eng, s.CfgHash, s.prices.Version)
 	}
 	res.Observation = analyze.Observation{WatchState: s.watchState(), WatchReason: s.watchReason(),
-		CandidatePack: s.candidatePackState}
+		CandidatePack: s.candidatePackState, UsageState: s.mcodeUsageState}
 	res.Blocked = s.blocks
 	if met, total := s.criteria(); total > 0 {
 		res.Criteria.Met, res.Criteria.Total = met, total

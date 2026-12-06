@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/clock"
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/config"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/eval"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/hookclient"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/install"
@@ -31,14 +32,26 @@ func liveCommands() []*cobra.Command {
 
 func daemonCmd() *cobra.Command {
 	var idle time.Duration
+	var requireStatusPromptSuppression bool
 	c := &cobra.Command{
 		Use:   "daemon",
 		Short: lang.T("실시간 판정 데몬 (훅이 자동으로 띄운다)"),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if requireStatusPromptSuppression {
+				cfg, _, err := config.Load("")
+				if err != nil {
+					return err
+				}
+				if !cfg.Rollout.SuppressStatusPrompt {
+					return fmt.Errorf("the trial monitor requires rollout.suppress_status_prompt")
+				}
+			}
 			return live.Run(dbPath(), idle)
 		},
 	}
 	c.Flags().DurationVar(&idle, "idle", 30*time.Minute, lang.T("요청이 없으면 종료할 시간"))
+	c.Flags().BoolVar(&requireStatusPromptSuppression, "require-status-prompt-suppression", false, "require status prompt suppression in the trial monitor")
+	_ = c.Flags().MarkHidden("require-status-prompt-suppression")
 	return c
 }
 

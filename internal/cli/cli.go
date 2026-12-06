@@ -273,7 +273,10 @@ func auditCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			rep, sums := aggregate(db, rows)
+			rep, sums, err := aggregate(db, rows)
+			if err != nil {
+				return err
+			}
 			fmt.Fprintf(stderr, lang.T("분석 %d개 (새로 분석 %d개), %.1f초\n"), len(rows), len(todo), time.Since(start).Seconds())
 			title := fmt.Sprintf(lang.T("삼천포 소급 영수증 · 최근 %s · 세션 %d개"), since, len(rows))
 			rc := receipt.Build(receipt.Input{Title: title, Audit: true, Totals: rep, Grade: analyze.GradeEstimated})
@@ -306,7 +309,7 @@ func auditCmd() *cobra.Command {
 }
 
 // aggregate sums stored session totals for the audit receipt.
-func aggregate(db *ledger.DB, rows []ledger.SessionRow) (analyze.Totals, []sessionSummary) {
+func aggregate(db *ledger.DB, rows []ledger.SessionRow) (analyze.Totals, []sessionSummary, error) {
 	t := analyze.Totals{BucketMicro: map[string]int64{}, BucketTokens: map[string]int64{}, SymptomMicro: map[string]int64{},
 		SymptomTokens: map[string]int64{}, SymptomCount: map[string]int{}, Interventions: map[string]int{}}
 	var sums []sessionSummary
@@ -314,7 +317,10 @@ func aggregate(db *ledger.DB, rows []ledger.SessionRow) (analyze.Totals, []sessi
 	for i, r := range rows {
 		ids[i] = r.ID
 	}
-	bucket := db.BucketTotals(ids)
+	bucket, err := db.BucketTotals(ids)
+	if err != nil {
+		return analyze.Totals{}, nil, err
+	}
 	for _, r := range rows {
 		b := bucket[r.ID]
 		t.Micro += b.Micro
@@ -343,7 +349,7 @@ func aggregate(db *ledger.DB, rows []ledger.SessionRow) (analyze.Totals, []sessi
 		t.Minutes += b.Minutes
 		sums = append(sums, sessionSummary{ID: r.ID, Agent: r.Agent, Prompt: r.Prompt, Started: r.Started, Totals: b, FormatOK: r.FormatOK, QuotaPct: r.QuotaPct})
 	}
-	return t, sums
+	return t, sums, nil
 }
 
 func writeAudit(w io.Writer, rc receipt.Receipt, sums []sessionSummary, format string) error {

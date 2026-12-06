@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/lang"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/analyze"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/contract"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/cost"
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/ledger"
 	"github.com/spf13/cobra"
 )
 
@@ -24,35 +26,30 @@ func reportCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		db, err := openDB()
+		db, err := ledger.OpenReadOnly(dbPath())
+		if os.IsNotExist(err) {
+			fmt.Fprintln(cmd.OutOrStdout(), lang.T("선택한 기간·모드의 기록이 없습니다. 미수집은 품질 0점이 아닙니다."))
+			return nil
+		}
 		if err != nil {
 			return err
 		}
 		defer db.Close()
-		rows, err := db.Sessions(t, agent, "")
+		rows, err := db.ReportSessions(cmd.Context(), t, agent, mode)
 		if err != nil {
 			return err
 		}
 		type group struct {
 			agent, mode        string
 			n, sources, checks int
+			detailMissing      bool
 			latest             time.Time
 			activity           time.Time
 			metadata           map[string]int
 			t                  analyze.Totals
 		}
 		by := map[string]*group{}
-		var ids []string
 		for _, r := range rows {
-			if mode == "all" || r.Mode == mode {
-				ids = append(ids, r.ID)
-			}
-		}
-		totals := db.BucketTotals(ids)
-		for _, r := range rows {
-			if mode != "all" && r.Mode != mode {
-				continue
-			}
 			key := r.Agent + "/" + r.Mode
 			g := by[key]
 			if g == nil {
@@ -63,23 +60,19 @@ func reportCmd() *cobra.Command {
 			if g.metadata == nil {
 				g.metadata = map[string]int{}
 			}
-			var reason, version, last string
-			if err = db.QueryRow(`SELECT COALESCE(o.close_reason,'legacy_unknown'),COALESCE(o.evaluator_version,(SELECT json_extract(seal,'$.evaluator') FROM session_seal WHERE session_id=s.id),''),COALESCE((SELECT MAX(ts) FROM event WHERE session_id=s.id),o.last_activity_at,'') FROM session s LEFT JOIN session_observation o ON o.session_id=s.id WHERE s.id=?`, r.ID).Scan(&reason, &version, &last); err != nil {
-				return err
-			}
 			labels := map[string]string{"legacy_unknown": lang.T("기존 기록·종료 확인 불가"), "open": lang.T("관측 중"), "session_end": lang.T("실제 종료 확인"),
 				"daemon_shutdown": lang.T("데몬 관측 종료"), "daemon_lost": lang.T("데몬 손실로 관측 중단"), "idle_timeout": lang.T("무활동으로 관측 중단"), "host_exited": lang.T("에이전트 프로세스 종료로 관측 종료"), "audit_snapshot": lang.T("감사 스냅샷")}
-			label := labels[reason]
+			label := labels[r.CloseReason]
 			if label == "" {
 				label = lang.T("종료 사유 미확인")
 			}
+			version := r.Evaluator
 			if version == "" {
 				version = lang.T("판정기 버전 미확인")
 			}
 			g.metadata[label+" / "+version]++
-			activity, _ := time.Parse(time.RFC3339Nano, last)
-			if activity.After(g.activity) {
-				g.activity = activity
+			if r.Activity.After(g.activity) {
+				g.activity = r.Activity
 			}
 			if r.Source != "" {
 				g.sources++
@@ -87,14 +80,11 @@ func reportCmd() *cobra.Command {
 			if r.Analyzed.After(g.latest) {
 				g.latest = r.Analyzed
 			}
-			var observed int
-			if err = db.QueryRow(`SELECT COUNT(*) FROM progress WHERE session_id=?`, r.ID).Scan(&observed); err != nil {
-				return err
-			}
-			if observed > 0 {
+			if r.HasChecks {
 				g.checks++
 			}
-			x := totals[r.ID]
+			x := r.Totals
+			g.detailMissing = g.detailMissing || (r.DetailMissing && x.Tokens > 0)
 			g.t.Micro += x.Micro
 			g.t.Tokens += x.Tokens
 			g.t.UnpricedTokens += x.UnpricedTokens
@@ -140,7 +130,7 @@ func reportCmd() *cobra.Command {
 				}
 			}
 			pct := func(n int64) string {
-				if denom == 0 || x.Tokens == 0 {
+				if denom == 0 || x.Tokens == 0 || g.detailMissing {
 					return lang.T("미확인")
 				}
 				if n > 0 && 100*float64(n)/float64(denom) < 0.1 {

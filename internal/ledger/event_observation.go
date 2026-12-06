@@ -15,6 +15,8 @@ type observationPayload struct {
 	ResearchLinks      []event.ResearchLink        `json:"research_links,omitempty"`
 	ResearchSources    []event.ResearchSource      `json:"research_sources,omitempty"`
 	ResultObserved     bool                        `json:"result_observed,omitempty"`
+	ObservedStop       bool                        `json:"observed_stop,omitempty"`
+	StopObservation    *event.StopObservation      `json:"stop_observation,omitempty"`
 	RequirementChanges []event.RequirementChange   `json:"requirement_changes,omitempty"`
 	PromptOrigin       string                      `json:"prompt_origin,omitempty"`
 	ObservationFP      string                      `json:"observation_fp,omitempty"`
@@ -47,6 +49,8 @@ func observationJSON(ev *event.Event) ([]byte, error) {
 	p.Verification = ev.Verification
 	p.RequirementChanges = ev.RequirementChanges
 	p.ResultObserved = ev.ResultObserved
+	p.ObservedStop = ev.ObservedStop
+	p.StopObservation = ev.StopObservation
 	p.Execution = ev.Execution
 	p.ResearchSources = ev.ResearchSources
 	p.ActionFP = ev.ActionFP
@@ -118,6 +122,8 @@ func applyObservation(ev *event.Event, p observationPayload) {
 	ev.Verification = p.Verification
 	ev.RequirementChanges = p.RequirementChanges
 	ev.ResultObserved = p.ResultObserved
+	ev.ObservedStop = p.ObservedStop
+	ev.StopObservation = p.StopObservation
 	ev.Execution = p.Execution
 	ev.ResearchSources = p.ResearchSources
 	ev.ActionFP = p.ActionFP

@@ -36,6 +36,13 @@ type fullBudget struct {
 	unsteady map[string]bool
 	// started holds the calls counted when live mode let them through
 	started map[string]bool
+	pending map[string]contractSuiteRun // by call ID
+	last    map[string]contractSuiteRun // by execution fingerprint
+}
+
+type contractSuiteRun struct {
+	exec, workspace string
+	seq             int64
 }
 
 var (
@@ -75,19 +82,28 @@ func (e *Engine) fullCheck(ev *event.Event) bool {
 	return e.wide(e.checkOf(ev))
 }
 
+// FullBudgetPre rechecks the allowance immediately before admitting a call.
+// Another call can have spent it while reusable evidence was being checked.
+func (e *Engine) FullBudgetPre(ev *event.Event) *Signal {
+	return e.fullBudgetCheck(ev, true)
+}
+
 // fullBudgetCheck refuses a whole-suite run once the request has used its
-// allowance. Two things open it again: the user asking for one in the latest
-// message, and a failed whole run whose fix a selected run has confirmed.
+// allowance. The latest request, a verified fix, or a required contract check
+// with new inputs can justify another run.
 func (e *Engine) fullBudgetCheck(ev *event.Event, live bool) *Signal {
 	limit := e.Cfg.Detectors.S1.FullChecksPerRequest
 	b := &e.St.mar.budget
-	if limit <= 0 || b.runs < limit || !e.fullCheck(ev) {
+	if limit <= 0 || b.runs < limit || !e.inCurrentRequest(ev) || !e.fullCheck(ev) {
 		return nil
 	}
 	if b.failed && b.targetedPass {
 		return nil
 	}
 	if text := e.St.mar.promptText; (fullRequestRe.MatchString(text) || multiRunRequestRe.MatchString(text)) && !fullRequestNotRe.MatchString(text) {
+		return nil
+	}
+	if e.contractSuiteNeeded(ev) {
 		return nil
 	}
 	sc := &e.St.mar.scope
@@ -104,6 +120,38 @@ func (e *Engine) fullBudgetCheck(ev *event.Event, live bool) *Signal {
 		facts["blocked"] = true
 	}
 	return &Signal{Detector: "S1", Rule: RuleFullBudget, Confidence: 0.95, Level: L1, Evidence: []int64{ev.Seq}, Facts: facts}
+}
+
+func (e *Engine) contractSuiteNeeded(ev *event.Event) bool {
+	if !e.contractCheck(ev) {
+		return false
+	}
+	b := &e.St.mar.budget
+	last, ran := b.last[ev.ExecFP]
+	for _, pending := range b.pending {
+		if pending.exec == ev.ExecFP && (!ran || pending.seq > last.seq) {
+			last, ran = pending, true
+		}
+	}
+	if !ran {
+		return true
+	}
+	if ev.Seq != 0 && ev.Seq <= last.seq {
+		return false
+	}
+	st := e.St
+	codeChanged := st.lastCodeWriteSeq > last.seq
+	if last.workspace != "" && ev.WSBefore != "" {
+		return last.workspace != ev.WSBefore && (codeChanged || st.lastWriteSeq <= last.seq)
+	}
+	return codeChanged
+}
+
+// ResetContractSuiteRuns discards observations made under previous authority.
+// Ordinary per-request usage survives accepting or editing a contract.
+func (e *Engine) ResetContractSuiteRuns() {
+	e.St.mar.budget.last = nil
+	e.St.mar.budget.pending = nil
 }
 
 // trackFullBudget counts a whole-suite run that started. A background run
@@ -134,6 +182,18 @@ func (e *Engine) trackFullBudget(ev *event.Event) {
 		if !b.started[ev.CallID] {
 			b.runs++
 		}
+		started, ok := b.pending[ev.CallID]
+		if ok {
+			delete(b.pending, ev.CallID)
+		} else if e.Mode != "live" && e.contractCheck(ev) {
+			started, ok = contractSuiteRun{ev.ExecFP, ev.WSBefore, ev.Seq}, true
+		}
+		if ok && (b.last == nil || b.last[started.exec].seq <= started.seq) {
+			if b.last == nil {
+				b.last = map[string]contractSuiteRun{}
+			}
+			b.last[started.exec] = started
+		}
 		b.failed, b.targetedPass = ev.ExitCode != nil && failing(ev), false
 		return
 	}
@@ -146,7 +206,7 @@ func (e *Engine) trackFullBudget(ev *event.Event) {
 // through. Its result reaches the engine later, possibly after the next call
 // has been judged, and is then not counted again.
 func (e *Engine) NoteAllowed(ev *event.Event) {
-	if ev.CallID == "" || e.Cfg.Detectors.S1.FullChecksPerRequest <= 0 || !e.fullCheck(ev) {
+	if ev.CallID == "" || e.Cfg.Detectors.S1.FullChecksPerRequest <= 0 || !e.inCurrentRequest(ev) || !e.fullCheck(ev) {
 		return
 	}
 	b := &e.St.mar.budget
@@ -157,6 +217,12 @@ func (e *Engine) NoteAllowed(ev *event.Event) {
 		b.started = map[string]bool{}
 	}
 	b.started[ev.CallID] = true
+	if e.contractCheck(ev) {
+		if b.pending == nil {
+			b.pending = map[string]contractSuiteRun{}
+		}
+		b.pending[ev.CallID] = contractSuiteRun{ev.ExecFP, ev.WSBefore, ev.Seq}
+	}
 	b.runs++
 	b.failed, b.targetedPass = false, false
 }
@@ -170,6 +236,7 @@ func (e *Engine) ForgetAllowed(callID string) {
 		return
 	}
 	delete(b.started, callID)
+	delete(b.pending, callID)
 	if b.runs > 0 {
 		b.runs--
 	}
@@ -308,7 +375,7 @@ func (e *Engine) fullSuiteCheck(ev *event.Event, live bool) *Signal {
 // contractCheck reports whether a run is one of the accepted contract's
 // completion checks, which the evidence plan already governs.
 func (e *Engine) contractCheck(ev *event.Event) bool {
-	if e.Contract == nil || !e.Accepted || ev.ExecFP == "" {
+	if e.Contract == nil || !e.Accepted || !blockableRun(ev) {
 		return false
 	}
 	for _, c := range e.Contract.MachineChecks() {

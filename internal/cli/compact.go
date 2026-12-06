@@ -29,7 +29,11 @@ func compactCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			path := dbPath()
 			before := ledger.FileSize(path)
-			db, err := ledger.Open(path)
+			open := ledger.Open
+			if report {
+				open = ledger.OpenReadOnly
+			}
+			db, err := open(path)
 			if err != nil {
 				return err
 			}
@@ -41,11 +45,22 @@ func compactCmd() *cobra.Command {
 			w := cmd.OutOrStdout()
 			fmt.Fprintf(w, lang.T("원장 %.0fMB · 세션 %d · 이벤트 %d · 판정 %d · 봉인 %d\n"),
 				float64(before)/(1024*1024), usage.Sessions, usage.Events, usage.Verdicts, usage.Sealed)
+			var cutoff time.Time
+			if pruneDays > 0 {
+				cutoff = time.Now().AddDate(0, 0, -pruneDays)
+			}
 			if report {
+				preview, free, err := db.PrunePreview(cmd.Context(), cutoff)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(w, lang.T("현재 빈 페이지 %d바이트\n"), free)
+				if !cutoff.IsZero() {
+					fmt.Fprintf(w, lang.T("정리 대상 세션 %d건 · 상세 %d건 · 관측 %d건\n"), preview.Sessions, preview.Events, preview.Observations)
+				}
 				return nil
 			}
-			if pruneDays > 0 {
-				cutoff := time.Now().AddDate(0, 0, -pruneDays)
+			if !cutoff.IsZero() {
 				pr, err := db.Prune(cutoff)
 				if err != nil {
 					return fmt.Errorf(lang.T("원장 보존 정리 실패: %w"), err)

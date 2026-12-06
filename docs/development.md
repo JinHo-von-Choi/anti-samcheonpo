@@ -84,6 +84,12 @@ python3 scripts/probe_native_hooks.py run \
 
 평가할 때는 같은 과제와 실행 조건으로 비교하고, 과제 채점·사용량·경고 뒤 행동을 함께 기록합니다. 검토 자료는 `eval prepare-review`로 만들고, 답변을 모은 뒤 `eval compare`로 비교합니다. 세부 옵션은 각 명령의 `--help`를 확인하세요.
 
+규칙별 검토는 `eval prepare-review --rule s5.unjustified_stop --agent codex --out REVIEW_DIR`로 시작합니다. `reviewer-queue.json`에는 검토할 구간만 담깁니다. 두 사람이 독립적으로 검토한 결과를 `samcheonpo label SESSION --queue REVIEW_DIR/review-queue.json --start START --end END --rule-vote positive --labeler NAME --dir LABELS`로 기록합니다. 가능한 값은 `positive`, `negative`, `unsure`입니다. `eval compare --queue REVIEW_DIR/review-queue.json --labels LABELS`에서 합의된 구간과 미확인 구간을 확인합니다.
+
+격리 벤치에서 규칙 하나를 비교할 때 두 군의 `rule_under_test`를 같게 두고 `rule_exposure`를 각각 `observe`, `product`로 지정합니다. 모니터는 `samcheonpo`, 실행 파일은 절대 경로를 사용합니다. 모니터 바이너리와 에이전트·모델·실행 인자가 같은 두 군만 사용할 수 있습니다. `bench report --check --baseline shadow --token-goal 0.15 RESULTS`는 기준군 이름이 `shadow`일 때 완료율과 완료당 토큰 절감 구간을 판정합니다.
+
+단일 규칙의 효과를 판정하려면 모든 시행에서 해당 세션의 감시 연결과 같은 대상 규칙을 확인할 수 있어야 합니다. `s5.vague_status`의 종료 보류 실험은 두 군 모두 프롬프트 안내를 끈 기록도 필요합니다.
+
 ## 릴리즈 절차
 
 1. 변경 이력과 한국어·영문 설치 예시의 버전을 갱신합니다. `internal/cli/cli.go`와 `internal/hookclient/executable.go`의 버전도 맞춥니다.

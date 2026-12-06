@@ -53,6 +53,8 @@ mcode는 훅 파일의 `enabled`가 `true`일 때 연결을 불러옵니다. 설
 
 백그라운드 셸은 `task_output`으로 도착하는 최종 결과를 반영합니다. 지난 기록은 `samcheonpo audit --agent mcode`로 분석합니다.
 
+실시간 토큰은 훅과 같은 세션 ID가 있는 `messages.jsonl`에서 읽습니다. 훅이 가리키는 원본 경로를 확인할 수 없으면 MiniMax Code 세션 폴더에서 오늘과 전날의 매니페스트를 찾습니다. `samcheonpo doctor --agent mcode`와 `--agent agy`는 토큰을 기록한 세션 수와 종료 훅 수, 무활동·프로세스 종료·데몬 관측 중단 수를 보여 줍니다.
+
 ### opencode 1.18.x
 
 도구 결과에 안내를 붙이고, 종료 시 필요한 작업을 후속 요청으로 보냅니다. 이 요청에 응답하려면 서버나 TUI 세션을 유지하세요.

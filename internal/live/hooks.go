@@ -14,6 +14,7 @@ import (
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/contract"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/detect"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/event"
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/fp"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/intent"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/intervene"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/lang"
@@ -46,6 +47,7 @@ type HookInput struct {
 	Error               string           `json:"error"`
 	Prompt              string           `json:"prompt"`
 	StopHookActive      bool             `json:"stop_hook_active"`
+	ObservedStop        bool             `json:"-"`
 	LastMessage         string           `json:"last_assistant_message"`
 	Source              string           `json:"source"`
 	Trigger             string           `json:"trigger"`
@@ -304,6 +306,7 @@ func (d *Daemon) dispatch(agent, name string, in HookInput) (json.RawMessage, *S
 		if in.Cursor != nil && (in.Cursor.EndStatus != "completed" || in.Cursor.LoopCount > 0) {
 			return nil, s, nil
 		}
+		in.ObservedStop = true
 		out := s.onStop(in)
 		if in.ChildStop {
 			var decision map[string]any
@@ -775,12 +778,17 @@ func (s *Session) onPreToolOnce(in HookInput) json.RawMessage {
 	}
 	if !deny {
 		s.mu.Lock()
-		s.snapshotShellTests(ev)
-		s.holdHeavy(ev)
-		// the result of this run may be observed after the next call is
-		// judged, so the request's whole-suite allowance is spent now
-		s.eng.NoteAllowed(ev)
+		if pre := s.eng.FullBudgetPre(ev); pre != nil {
+			deny, sig = true, pre
+		} else {
+			s.snapshotShellTests(ev)
+			s.holdHeavy(ev)
+			// A parallel call can arrive before the result of this one.
+			s.eng.NoteAllowed(ev)
+		}
 		s.mu.Unlock()
+	}
+	if !deny {
 		nudge, user := s.takePendingFor("PreToolUse", in.Ack)
 		out := map[string]any{}
 		if nudge != "" {
@@ -1179,7 +1187,7 @@ func (s *Session) onStop(in HookInput) json.RawMessage {
 	if text == "" && s.usage != nil {
 		text = s.usage.LastText
 	}
-	msg := &event.Event{Kind: event.KindMessage, TS: time.Now(), Summary: "message", Text: text, Basis: "live", Priced: true}
+	msg := &event.Event{Kind: event.KindMessage, TS: time.Now(), Summary: "message", Text: text, Basis: "live", Priced: true, ObservedStop: in.ObservedStop}
 	s.parser.AddEvent(msg)
 	s.hostPID = procscan.HostPID(in.PeerPID)
 	s.leftoverAtStop(msg)
@@ -1191,6 +1199,15 @@ func (s *Session) onStop(in HookInput) json.RawMessage {
 	sigs := s.eng.TurnEnd(msg, unmet)
 	alreadyFalse := slices.ContainsFunc(sigs, func(v detect.Signal) bool { return v.Rule == detect.RuleFalseDone })
 	gated := alreadyFalse || slices.ContainsFunc(sigs, func(v detect.Signal) bool { return v.Rule == detect.RuleAbandonedVerification })
+	if msg.ObservedStop {
+		msg.StopObservation = &event.StopObservation{
+			RequestHash: fp.Hash(s.lastRequestText), AnswerHash: fp.Hash(text),
+			StatusQuestion: statusAsk(s.lastRequestText), OutcomeGated: &gated,
+		}
+		if s.db != nil {
+			s.storeAfterAnswer(func() { s.recordStorageError(s.db.SaveEventObservation(s.ID, msg)) })
+		}
+	}
 	sigs = append(sigs, s.eng.Emit(msg, append(s.outcomeAtStop(msg, alreadyFalse, gated), s.correctionsAtStop(msg)...))...)
 	s.settleCompletion(sigs)
 	s.noteStopJudged(sigs)
@@ -1202,6 +1219,7 @@ func (s *Session) onStop(in HookInput) json.RawMessage {
 		sigs = slices.DeleteFunc(sigs, func(v detect.Signal) bool { return v.Rule == hold.Rule && v.Seq == hold.Seq })
 	}
 	var language *detect.Signal
+	statusAlreadyHeld := in.StopHookActive || s.statusHeld == s.userPrompts
 	if hold == nil && !shadow && s.caps.BlockStop && s.Cfg.Quality.Enabled {
 		if language = s.languageGate(sigs); language != nil {
 			sigs = slices.DeleteFunc(sigs, func(v detect.Signal) bool { return v.Rule == RuleAnswerLanguage })
@@ -1210,12 +1228,37 @@ func (s *Session) onStop(in HookInput) json.RawMessage {
 			sigs = slices.DeleteFunc(sigs, func(v detect.Signal) bool { return v.Rule == held })
 		}
 	}
+	for _, v := range sigs {
+		if v.Rule != RuleUnjustifiedStop && v.Rule != RuleStopWorkLeft && v.Rule != RuleVagueStatus {
+			continue
+		}
+		var reason string
+		switch {
+		case shadow || slices.Contains(s.Cfg.Rollout.ShadowRules, v.Rule) || s.demoted[v.Rule]:
+			reason = "stop_record_only"
+		case !s.caps.BlockStop:
+			reason = "stop_unsupported_by_host"
+		case !s.Cfg.Quality.Enabled:
+			reason = "stop_quality_disabled"
+		case hold != nil || language != nil:
+			reason = "stop_other_rule_selected"
+		case statusAlreadyHeld:
+			reason = "stop_already_held"
+		case v.Suppressed:
+			reason = "stop_suppressed"
+		}
+		if reason != "" {
+			s.storeAfterAnswer(func() { s.recordDecision(v, reason) })
+		}
+	}
 	s.deliver(sigs)
 	var quality *detect.Signal
 	if hold == nil && !shadow && s.caps.BlockStop && s.Cfg.Quality.Enabled {
 		quality = s.eng.QualityNext(text, s.Cfg.Quality.Critique.Enabled, s.Cfg.Quality.Critique.MinLines)
 		if quality == nil {
 			quality = language
+		} else if language != nil && stopRules[language.Rule] {
+			s.storeAfterAnswer(func() { s.recordDecision(*language, "stop_other_rule_selected") })
 		}
 	}
 	s.queueTrimPass()

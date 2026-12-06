@@ -75,6 +75,15 @@ func (u *Usage) Add(o Usage) {
 	u.CacheWrite1h += o.CacheWrite1h
 }
 
+// StopObservation binds a genuine Stop hook to the text its rules saw
+// without storing the user's request or the assistant's reply.
+type StopObservation struct {
+	RequestHash    string `json:"request_hash"`
+	AnswerHash     string `json:"answer_hash"`
+	StatusQuestion bool   `json:"status_question,omitempty"`
+	OutcomeGated   *bool  `json:"outcome_gated,omitempty"`
+}
+
 // Event is one normalized occurrence in an agent session.
 type Event struct {
 	Verification       *verification.Observation `json:"verification,omitempty"`
@@ -83,6 +92,8 @@ type Event struct {
 	ActionFP           string                    `json:"action_fp,omitempty"`
 	ResearchLinks      []ResearchLink            `json:"research_links,omitempty"`
 	ResultObserved     bool                      `json:"result_observed,omitempty"`
+	ObservedStop       bool                      `json:"observed_stop,omitempty"`
+	StopObservation    *StopObservation          `json:"stop_observation,omitempty"`
 	RequirementChanges []RequirementChange       `json:"requirement_changes,omitempty"`
 	PromptOrigin       string                    `json:"prompt_origin,omitempty"`
 	ObservationFP      string                    `json:"observation_fp,omitempty"`
