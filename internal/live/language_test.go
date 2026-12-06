@@ -12,6 +12,7 @@ import (
 
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/contract"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/hookclient"
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/ledger"
 )
 
 // The messages a session delivers switch with the language the user writes in.
@@ -131,7 +132,33 @@ func TestAcceptedSuiteWireAllowsChangedInputsOnce(t *testing.T) {
 	edit["tool_response"] = map[string]any{"type": "update"}
 	h.send("PostToolUse", edit)
 	h.settleWorkspace(generation)
+	db, err := ledger.OpenReadOnly(h.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// The watcher can settle before the event worker applies a write.
+	var editObserved bool
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		err = db.QueryRow(`SELECT EXISTS(SELECT 1 FROM event WHERE session_id='sess-1' AND raw_tool='Write' AND category='produce')`).Scan(&editObserved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if editObserved {
+			break
+		}
+	}
+	if !editObserved {
+		t.Fatal("source edit did not reach the event worker")
+	}
 	if out := h.shell("after", "go test ./...", "ok", 0); denied(out) {
+		events, err := db.EventsOf("sess-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range events {
+			t.Logf("event %d %s: paths=%v before=%q after=%q execution=%q", ev.Seq, ev.Summary, ev.Paths, ev.WSBefore, ev.WSAfter, ev.ExecFP)
+		}
 		t.Fatalf("required check after edit: %v", out)
 	}
 	if out := h.shell("duplicate", "go test ./...", "ok", 0); !denied(out) {

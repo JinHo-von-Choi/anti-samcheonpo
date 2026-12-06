@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/event"
 	"math"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -173,7 +174,7 @@ func TestClusterTokenReductionDoesNotUsePriceCoverage(t *testing.T) {
 }
 
 func TestSingleRuleExperimentValidatesUnchangedConditions(t *testing.T) {
-	a := Arm{Agent: "claude", AgentVersion: "2", Monitor: "samcheonpo", MonitorExecutable: "/samcheonpo",
+	a := Arm{Agent: "claude", AgentVersion: "2", Monitor: "samcheonpo", MonitorExecutable: filepath.Join(t.TempDir(), "samcheonpo"),
 		Cmd: []string{"claude"}, RuleUnderTest: "s1.explicit_waiting", RuleExposure: "observe"}
 	b := a
 	b.RuleExposure = "product"
@@ -187,7 +188,7 @@ func TestSingleRuleExperimentValidatesUnchangedConditions(t *testing.T) {
 }
 
 func TestVagueStatusExperimentIsolatesTheStopHold(t *testing.T) {
-	a := Arm{Agent: "claude", Monitor: "samcheonpo", MonitorExecutable: "/samcheonpo", RuleUnderTest: vagueStatusRule}
+	a := Arm{Agent: "claude", Monitor: "samcheonpo", MonitorExecutable: filepath.Join(t.TempDir(), "samcheonpo"), RuleUnderTest: vagueStatusRule}
 	for _, exposure := range []string{"observe", "product"} {
 		a.RuleExposure = exposure
 		cfg, err := monitorConfig(a)
