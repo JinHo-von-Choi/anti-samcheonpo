@@ -25,7 +25,11 @@ func TestLiveUsageBindsManifestAndReadsAppendsOnce(t *testing.T) {
 	if got := UsageSource(root, path, "another-session", now); got != "" {
 		t.Fatalf("matched a different session: %q", got)
 	}
-	if got := UsageSource(root, filepath.Join(root, "compatible.jsonl"), "session-1", now); got != path {
+	canonical, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := UsageSource(root, filepath.Join(root, "compatible.jsonl"), "session-1", now); got != canonical {
 		t.Fatalf("compatible reference did not resolve to the matching native stream: %q", got)
 	}
 	tracker := &LiveUsage{Path: path}
