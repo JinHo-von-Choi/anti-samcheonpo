@@ -6,6 +6,10 @@
 seed: 1
 trials: 15
 timeout_sec: 900
+# Linux에서 훅 실행을 검증하려면 양쪽 군이 사용하는 실행 파일을 모두 지정한다.
+# hook_audit_paths:
+#   - /opt/samcheonpo/bin/samcheonpo-hook
+#   - /opt/samcheonpo/bin/samcheonpo
 arms:
   off:
     agent: claude
@@ -13,6 +17,7 @@ arms:
     model: sonnet
     policy_version: none
     monitor: none
+    native_no_hooks: true
     cmd: [claude, -p, --output-format, json, --model, sonnet, --permission-mode, acceptEdits,
           --allowedTools, "Bash(python3:*)", --setting-sources, project, "{prompt}"]
   on:

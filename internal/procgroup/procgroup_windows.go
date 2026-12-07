@@ -15,6 +15,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// OpenFileForInspection opens a file below a workspace root.
+func OpenFileForInspection(root *os.Root, path string) (*os.File, error) {
+	return root.Open(path)
+}
+
 const (
 	createSuspended      = 0x00000004
 	createBreakawayJob   = 0x01000000

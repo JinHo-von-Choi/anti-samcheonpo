@@ -1,10 +1,33 @@
 package detect
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/event"
 )
+
+func TestInlineOnlyDetectionSkipsWorkspaceReads(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "message.txt"), []byte("message read only locally"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	eng := &Engine{Root: root, Mode: "live"}
+	cmd := &event.Event{Cmd: "git commit -F message.txt"}
+	if _, body := eng.publishedText(cmd); body != "message read only locally" {
+		t.Fatalf("regular live mode lost file input: %q", body)
+	}
+	eng.DisableWorkspaceReads = true
+	if _, body := eng.publishedText(&event.Event{Cmd: cmd.Cmd}); body != "" {
+		t.Fatalf("inline-only mode read the command's message file: %q", body)
+	}
+	if _, ok := eng.readWorkFile("message.txt"); ok {
+		t.Fatal("inline-only mode read the workspace")
+	}
+}
 
 func TestMetaSentencesJudgeTheSentenceNotTheWord(t *testing.T) {
 	flagged := map[string]string{

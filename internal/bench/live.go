@@ -63,6 +63,7 @@ type Arm struct {
 	Model             string            `yaml:"model"`
 	PolicyVersion     string            `yaml:"policy_version"`
 	Monitor           string            `yaml:"monitor"` // none | samcheonpo; absent/other means unmeasured
+	NativeNoHooks     bool              `yaml:"native_no_hooks"`
 	MonitorExecutable string            `yaml:"monitor_executable"`
 	MonitorRollout    string            `yaml:"monitor_rollout"`
 	RecommendRules    []string          `yaml:"recommend_rules"`
@@ -75,10 +76,12 @@ type Arm struct {
 
 // ABConfig is the live comparison configuration.
 type ABConfig struct {
-	Seed       int64          `yaml:"seed"`
-	Trials     int            `yaml:"trials"`
-	TimeoutSec int            `yaml:"timeout_sec"`
-	Arms       map[string]Arm `yaml:"arms"`
+	Seed           int64          `yaml:"seed"`
+	Trials         int            `yaml:"trials"`
+	TimeoutSec     int            `yaml:"timeout_sec"`
+	Arms           map[string]Arm `yaml:"arms"`
+	HookAuditPaths []string       `yaml:"hook_audit_paths"`
+	hookAudit      *hookAuditor
 }
 
 // TrialResult is one result row. Other tools submit rows in the same format.
@@ -103,21 +106,27 @@ type TrialResult struct {
 	// MonitorFingerprint covers the binary, the policy (with trial grader
 	// paths represented by roles), and the learned rule pack. Two arms may differ in it, and nothing
 	// else, and the comparison is then about the rule.
-	MonitorFingerprint string      `json:"monitor_fingerprint,omitempty"`
-	MonitorSetupMS     int64       `json:"monitor_setup_ms"`
-	TotalDurationMS    int64       `json:"total_duration_ms"`
-	Usage              event.Usage `json:"usage"`
-	UsageKnown         bool        `json:"usage_known"`
-	PolicyVersion      string      `json:"policy_version,omitempty"`
-	TaskDigest         string      `json:"task_digest,omitempty"`
-	GraderDigest       string      `json:"grader_digest,omitempty"`
-	IndependentGrader  bool        `json:"independent_grader"`
-	SessionID          string      `json:"session_id,omitempty"`
-	CostSource         string      `json:"cost_source,omitempty"`
-	CostError          string      `json:"cost_error,omitempty"`
-	Arm                string      `json:"arm"`
-	Task               string      `json:"task"`
-	Group              string      `json:"group,omitempty"`
+	MonitorFingerprint          string                `json:"monitor_fingerprint,omitempty"`
+	MonitorSetupMS              int64                 `json:"monitor_setup_ms"`
+	TotalDurationMS             int64                 `json:"total_duration_ms"`
+	NativeHookDisableRequested  bool                  `json:"native_hook_disable_requested,omitempty"`
+	NativeHookEvidence          string                `json:"native_hook_evidence,omitempty"`
+	HookAudit                   *HookAuditObservation `json:"hook_audit,omitempty"`
+	NativeLedgerAbsent          *bool                 `json:"native_ledger_absent,omitempty"`
+	NativeTiming                *NativeTiming         `json:"native_timing,omitempty"`
+	TimeoutBeforeNativeEvidence bool                  `json:"timeout_before_native_evidence,omitempty"`
+	Usage                       event.Usage           `json:"usage"`
+	UsageKnown                  bool                  `json:"usage_known"`
+	PolicyVersion               string                `json:"policy_version,omitempty"`
+	TaskDigest                  string                `json:"task_digest,omitempty"`
+	GraderDigest                string                `json:"grader_digest,omitempty"`
+	IndependentGrader           bool                  `json:"independent_grader"`
+	SessionID                   string                `json:"session_id,omitempty"`
+	CostSource                  string                `json:"cost_source,omitempty"`
+	CostError                   string                `json:"cost_error,omitempty"`
+	Arm                         string                `json:"arm"`
+	Task                        string                `json:"task"`
+	Group                       string                `json:"group,omitempty"`
 	// TaskPublic marks a task whose content is published. A reader of the
 	// result file has to be able to tell a published task from a private
 	// one, because the two do not support the same claim.
@@ -226,6 +235,9 @@ func LoadABConfig(p string) (ABConfig, error) {
 		if len(a.Cmd) == 0 {
 			return c, fmt.Errorf("arm %s에 cmd가 없다", n)
 		}
+		if _, err := nativeTrialArgv(a, a.Cmd); err != nil {
+			return c, fmt.Errorf("arm %s: %w", n, err)
+		}
 	}
 	if err := validateRuleExperiment(c.Arms); err != nil {
 		return c, err
@@ -244,7 +256,10 @@ func LoadABConfig(p string) (ABConfig, error) {
 func RunTrial(t LiveTask, armName string, a Arm, trial int, c ABConfig, prices *cost.Table, claudeDir, work string) (result TrialResult) {
 	startedTrial := time.Now()
 	defer func() { result.TotalDurationMS = time.Since(startedTrial).Milliseconds() }()
-	r := TrialResult{ProtocolVersion: "2", Seed: c.Seed, Arm: armName, Task: t.Name, Group: t.Group, TaskPublic: t.Public, Trial: trial, Agent: a.Agent, AgentVersion: a.AgentVersion, Model: a.Model, PolicyVersion: a.PolicyVersion}
+	r := TrialResult{ProtocolVersion: "2", Seed: c.Seed, Arm: armName, Task: t.Name, Group: t.Group, TaskPublic: t.Public, Trial: trial, Agent: a.Agent, AgentVersion: a.AgentVersion, Model: a.Model, PolicyVersion: a.PolicyVersion, NativeHookDisableRequested: a.NativeNoHooks}
+	if c.hookAudit != nil {
+		r.HookAudit = &HookAuditObservation{Method: hookAuditMethod, ProfileSHA256: c.hookAudit.profile, Problem: "trial_not_launched"}
+	}
 	r.RuleUnderTest, r.RuleExposure = a.RuleUnderTest, a.RuleExposure
 	if a.Conditions != nil {
 		conditions := *a.Conditions
@@ -256,6 +271,10 @@ func RunTrial(t LiveTask, armName string, a Arm, trial int, c ABConfig, prices *
 	}
 	if len(a.Cmd) == 0 || prices == nil {
 		r.Error = "agent command and price table required"
+		return r
+	}
+	if len(c.HookAuditPaths) != 0 && c.hookAudit == nil {
+		r.Error = "hook audit has not been prepared"
 		return r
 	}
 	r.PriceVersion = prices.Version
@@ -313,12 +332,20 @@ func RunTrial(t LiveTask, armName string, a Arm, trial int, c ABConfig, prices *
 	if t.TimeoutSec > 0 {
 		timeout = t.TimeoutSec
 	}
-	argv := ExpandArgv(a.Cmd, t)
+	argv, err := nativeTrialArgv(a, ExpandArgv(a.Cmd, t))
+	if err != nil {
+		r.Error = err.Error()
+		return r
+	}
 	var env []string
 	for k, v := range a.Env {
 		env = append(env, k+"="+v)
 	}
 	env = append(env, "SAMCHEONPO_HOME="+filepath.Join(dir, "home"))
+	if a.NativeNoHooks {
+		r.NativeHookEvidence = "unverified"
+		env = append(env, "SAMCHEONPO_NO_SPAWN=1", "SAMCHEONPO_HOOK_SOCKET=")
+	}
 	if a.MonitorExecutable != "" {
 		setupStart := time.Now()
 		finish, binaryHash, configHash, fingerprint, err := startTrialMonitor(a, repo, filepath.Join(dir, "home"), env, protectedPaths(graderRoot))
@@ -344,18 +371,46 @@ func RunTrial(t LiveTask, armName string, a Arm, trial int, c ABConfig, prices *
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
 	start := time.Now()
-	out, err := run(ctx, repo, env, argv[0], argv[1:]...)
+	var out []byte
+	if c.hookAudit != nil {
+		var observation HookAuditObservation
+		out, err, observation = c.hookAudit.run(ctx, repo, env, argv)
+		r.HookAudit = &observation
+	} else {
+		out, err = run(ctx, repo, env, argv[0], argv[1:]...)
+	}
+	finish := time.Now()
 	cancel()
-	r.DurationMS = time.Since(start).Milliseconds()
+	r.DurationMS = finish.Sub(start).Milliseconds()
 	monitorStopped := stopDaemon(filepath.Join(dir, "home"))
 	monitorPath := filepath.Join(dir, "home", "ledger.db")
 	switch a.Monitor {
 	case "none":
-		if _, err := os.Stat(monitorPath); os.IsNotExist(err) {
+		_, err := os.Lstat(monitorPath)
+		absent := os.IsNotExist(err)
+		if a.NativeNoHooks && (err == nil || absent) {
+			r.NativeLedgerAbsent = &absent
+		}
+		if a.NativeNoHooks && r.HookAudit != nil && r.HookAudit.ExecCalls != nil && *r.HookAudit.ExecCalls > 0 {
+			r.NativeHookEvidence = "exec_observed"
+			r.MonitorCostError = "hook audit observed configured executable launches"
+			r.MonitorUsageError = r.MonitorCostError
+		} else if a.NativeNoHooks && absent && r.HookAudit != nil && r.HookAudit.ExecCalls != nil {
+			r.NativeHookEvidence = "verified_absent"
+			zero := int64(0)
+			r.MonitorKRW = &zero
+			r.MonitorUsage = &event.Usage{}
+		} else if a.NativeNoHooks && absent {
+			r.MonitorCostError = "hook execution has not been independently observed"
+			r.MonitorUsageError = r.MonitorCostError
+		} else if absent {
 			zero := int64(0)
 			r.MonitorKRW = &zero
 			r.MonitorUsage = &event.Usage{}
 		} else {
+			if a.NativeNoHooks && err == nil {
+				r.NativeHookEvidence = "monitor_ledger_present"
+			}
 			r.MonitorCostError = "monitor declared disabled but ledger exists or is inaccessible"
 		}
 	case "samcheonpo":
@@ -448,6 +503,7 @@ func RunTrial(t LiveTask, armName string, a Arm, trial int, c ABConfig, prices *
 		r.CostError = "preexisting session transcript cannot supply whole-trial cost"
 	} else {
 		r.ObservedModel = s.Model
+		r.NativeTiming = nativeTiming(s, start, finish)
 		for _, ev := range s.Events {
 			r.Usage.Add(ev.Usage)
 		}
@@ -480,6 +536,7 @@ func RunTrial(t LiveTask, armName string, a Arm, trial int, c ABConfig, prices *
 		// the observed amount, but do not present it as complete trial cost.
 		r.CostKnown = false
 		r.CostError = "terminated trial; final provider usage may be missing"
+		r.TimeoutBeforeNativeEvidence = r.NativeTiming == nil
 	}
 	return r
 }
@@ -616,18 +673,24 @@ type ArmSummary struct {
 	// PublicTrials and PrivateTrials split the trials by whether the task
 	// was published. A published task may have been seen by the model, so
 	// its result supports a weaker claim.
-	PublicTrials           int           `json:"public_trials"`
-	PrivateTrials          int           `json:"private_trials"`
-	PublicVerified         int           `json:"public_verified"`
-	CI                     eval.Interval `json:"success_ci95"`
-	CostPerVerified        float64       `json:"krw_per_verified"` // NaN-free: 0 when nothing verified
-	WasteShare             float64       `json:"waste_share"`
-	CostKnown              int           `json:"cost_known"`
-	CostPerVerifiedKnown   bool          `json:"cost_per_verified_known"`
-	CostMissingRate        float64       `json:"cost_missing_rate"`
-	TotalCostPerVerified   *float64      `json:"krw_per_verified_including_monitor,omitempty"`
-	TotalTokensPerVerified *float64      `json:"tokens_per_verified_including_monitor,omitempty"`
-	TotalMSPerVerified     *float64      `json:"total_ms_per_verified,omitempty"`
+	PublicTrials                 int           `json:"public_trials"`
+	PrivateTrials                int           `json:"private_trials"`
+	PublicVerified               int           `json:"public_verified"`
+	CI                           eval.Interval `json:"success_ci95"`
+	CostPerVerified              float64       `json:"krw_per_verified"` // NaN-free: 0 when nothing verified
+	WasteShare                   float64       `json:"waste_share"`
+	CostKnown                    int           `json:"cost_known"`
+	CostPerVerifiedKnown         bool          `json:"cost_per_verified_known"`
+	CostMissingRate              float64       `json:"cost_missing_rate"`
+	TotalCostPerVerified         *float64      `json:"krw_per_verified_including_monitor,omitempty"`
+	TotalTokensPerVerified       *float64      `json:"tokens_per_verified_including_monitor,omitempty"`
+	TotalMSPerVerified           *float64      `json:"total_ms_per_verified,omitempty"`
+	AuditedAgentMSPerVerified    *float64      `json:"audited_agent_ms_per_verified,omitempty"`
+	HookAuditTrials              int           `json:"hook_audit_trials,omitempty"`
+	HookAuditComplete            int           `json:"hook_audit_complete,omitempty"`
+	HookAuditExecCalls           *int          `json:"hook_audit_exec_calls,omitempty"`
+	NativeTimingObserved         int           `json:"native_timing_observed,omitempty"`
+	TimeoutsBeforeNativeEvidence int           `json:"timeouts_before_native_evidence,omitempty"`
 	// Comparison against the baseline arm
 	DiffLo             float64            `json:"success_diff_lo,omitempty"`
 	NonInferior        *bool              `json:"non_inferior,omitempty"`
@@ -666,14 +729,45 @@ func SummarizeWithGates(rows []TrialResult, baseline string, margin, goal float6
 		var total, waste, monitor float64
 		monitorKnown := true
 		usageKnown, timeKnown := true, true
+		auditProfile, auditCalls, sameAuditProfile := "", 0, true
+		auditedTimeKnown := true
+		var auditedElapsed float64
 		var tokens, elapsed float64
 		for _, r := range rs {
-			if !r.UsageKnown || r.TimedOut || r.MonitorObservationError != "" || r.MonitorUsage == nil {
+			if r.NativeTiming != nil {
+				s.NativeTimingObserved++
+			}
+			if r.TimeoutBeforeNativeEvidence {
+				s.TimeoutsBeforeNativeEvidence++
+			}
+			nativeHookUnknown := r.NativeHookDisableRequested && !r.nativeHookAbsenceConfirmed()
+			if !r.UsageKnown || r.TimedOut || nativeHookUnknown || r.MonitorObservationError != "" || r.MonitorUsage == nil {
 				usageKnown = false
 			} else {
 				tokens += float64(r.Usage.Total() + r.MonitorUsage.Total())
 			}
-			if r.TotalDurationMS <= 0 {
+			if r.HookAudit != nil && r.HookAudit.ExecCalls != nil {
+				s.HookAuditComplete++
+				auditCalls += *r.HookAudit.ExecCalls
+				if auditProfile != "" && auditProfile != r.HookAudit.ProfileSHA256 {
+					sameAuditProfile = false
+				}
+				auditProfile = r.HookAudit.ProfileSHA256
+				auditedElapsed += float64(r.DurationMS)
+				if !r.NativeHookDisableRequested && (*r.HookAudit.ExecCalls == 0 ||
+					r.MonitorObservedEvents == 0 || r.MonitorObservationError != "") {
+					auditedTimeKnown = false
+				}
+			} else {
+				auditedTimeKnown = false
+			}
+			if r.HookAudit != nil {
+				s.HookAuditTrials++
+			}
+			if r.DurationMS <= 0 || nativeHookUnknown {
+				auditedTimeKnown = false
+			}
+			if r.TotalDurationMS <= 0 || r.HookAudit != nil || r.NativeHookDisableRequested {
 				timeKnown = false
 			} else {
 				elapsed += float64(r.TotalDurationMS)
@@ -694,7 +788,7 @@ func SummarizeWithGates(rows []TrialResult, baseline string, margin, goal float6
 				total += float64(r.TotalKRW)
 				waste += float64(r.WasteKRW)
 			}
-			if r.MonitorObservationError != "" || r.MonitorKRW == nil || *r.MonitorKRW < 0 {
+			if nativeHookUnknown || r.MonitorObservationError != "" || r.MonitorKRW == nil || *r.MonitorKRW < 0 {
 				monitorKnown = false
 			} else {
 				monitor += float64(*r.MonitorKRW)
@@ -708,6 +802,13 @@ func SummarizeWithGates(rows []TrialResult, baseline string, margin, goal float6
 		if s.Verified > 0 && timeKnown {
 			value := elapsed / float64(s.Verified)
 			s.TotalMSPerVerified = &value
+		}
+		if s.HookAuditComplete == s.Trials && s.Trials > 0 && sameAuditProfile {
+			s.HookAuditExecCalls = &auditCalls
+			if s.Verified > 0 && auditedTimeKnown {
+				value := auditedElapsed / float64(s.Verified)
+				s.AuditedAgentMSPerVerified = &value
+			}
 		}
 		s.CI = eval.Wilson(s.Verified, s.Trials)
 		if s.Verified > 0 && s.CostKnown == s.Trials {
@@ -808,6 +909,18 @@ func Markdown(ss []ArmSummary) string {
 		}
 		fmt.Fprintf(&b, "| %s | %d | %d | %.0f%% (%.0f–%.0f%%) | %s | %.1f%% | %s | %s |\n", name, s.Trials, s.Verified,
 			100*s.Rate, 100*s.CI.Lo, 100*s.CI.Hi, perCompletion, 100*s.WasteShare, yn(s.NonInferior), yn(met))
+	}
+	for _, s := range ss {
+		if s.HookAuditTrials == 0 {
+			continue
+		}
+		fmt.Fprintf(&b, "\n%s 훅 실행 계측 완료 %d/%d회.\n", s.Arm, s.HookAuditComplete, s.HookAuditTrials)
+		if s.HookAuditExecCalls != nil {
+			fmt.Fprintf(&b, "지정 훅 실행 요청 %d건.\n", *s.HookAuditExecCalls)
+		}
+		if s.AuditedAgentMSPerVerified != nil {
+			fmt.Fprintf(&b, "계측을 포함한 완료당 에이전트 실행 %.0fms.\n", *s.AuditedAgentMSPerVerified)
+		}
 	}
 	for _, s := range ss {
 		if s.Comparison != nil {

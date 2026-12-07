@@ -9,37 +9,40 @@ import (
 )
 
 type observationPayload struct {
-	Verification       *verification.Observation   `json:"verification,omitempty"`
-	Execution          *event.Execution            `json:"execution,omitempty"`
-	ActionFP           string                      `json:"action_fp,omitempty"`
-	ResearchLinks      []event.ResearchLink        `json:"research_links,omitempty"`
-	ResearchSources    []event.ResearchSource      `json:"research_sources,omitempty"`
-	ResultObserved     bool                        `json:"result_observed,omitempty"`
-	ObservedStop       bool                        `json:"observed_stop,omitempty"`
-	StopObservation    *event.StopObservation      `json:"stop_observation,omitempty"`
-	RequirementChanges []event.RequirementChange   `json:"requirement_changes,omitempty"`
-	PromptOrigin       string                      `json:"prompt_origin,omitempty"`
-	ObservationFP      string                      `json:"observation_fp,omitempty"`
-	Selection          string                      `json:"selection,omitempty"`
-	Requirements       []event.RequirementProgress `json:"requirements,omitempty"`
-	IsError            bool                        `json:"is_error,omitempty"`
-	Unknown            bool                        `json:"unknown,omitempty"`
-	Mutating           bool                        `json:"mutating,omitempty"`
-	Estimated          bool                        `json:"estimated,omitempty"`
-	DurationMS         int64                       `json:"duration_ms,omitempty"`
-	TimeoutMS          int64                       `json:"timeout_ms,omitempty"`
-	Decisions          []event.Decision            `json:"decisions,omitempty"`
-	Progress           event.WorkProgress          `json:"progress,omitempty"`
-	Context            string                      `json:"context,omitempty"`
-	Target             string                      `json:"target,omitempty"`
-	Result             string                      `json:"result,omitempty"`
-	ExecFP             string                      `json:"exec_fp,omitempty"`
-	ExecCertain        bool                        `json:"exec_certain,omitempty"`
-	Background         bool                        `json:"background,omitempty"`
-	OriginSeq          int64                       `json:"origin_seq,omitempty"`
-	ErrFPs             []string                    `json:"err_fps,omitempty"`
-	FailedTests        []string                    `json:"failed_tests,omitempty"`
-	Reliability        *event.Reliability          `json:"reliability,omitempty"`
+	Verification          *verification.Observation   `json:"verification,omitempty"`
+	Execution             *event.Execution            `json:"execution,omitempty"`
+	ActionFP              string                      `json:"action_fp,omitempty"`
+	ResearchLinks         []event.ResearchLink        `json:"research_links,omitempty"`
+	ResearchSources       []event.ResearchSource      `json:"research_sources,omitempty"`
+	ResultObserved        bool                        `json:"result_observed,omitempty"`
+	ResultObservation     *event.ResultObservation    `json:"result_observation,omitempty"`
+	ShellChangeCandidates []string                    `json:"shell_change_candidates,omitempty"`
+	ShellChangeReason     string                      `json:"shell_change_reason,omitempty"`
+	ObservedStop          bool                        `json:"observed_stop,omitempty"`
+	StopObservation       *event.StopObservation      `json:"stop_observation,omitempty"`
+	RequirementChanges    []event.RequirementChange   `json:"requirement_changes,omitempty"`
+	PromptOrigin          string                      `json:"prompt_origin,omitempty"`
+	ObservationFP         string                      `json:"observation_fp,omitempty"`
+	Selection             string                      `json:"selection,omitempty"`
+	Requirements          []event.RequirementProgress `json:"requirements,omitempty"`
+	IsError               bool                        `json:"is_error,omitempty"`
+	Unknown               bool                        `json:"unknown,omitempty"`
+	Mutating              bool                        `json:"mutating,omitempty"`
+	Estimated             bool                        `json:"estimated,omitempty"`
+	DurationMS            int64                       `json:"duration_ms,omitempty"`
+	TimeoutMS             int64                       `json:"timeout_ms,omitempty"`
+	Decisions             []event.Decision            `json:"decisions,omitempty"`
+	Progress              event.WorkProgress          `json:"progress,omitempty"`
+	Context               string                      `json:"context,omitempty"`
+	Target                string                      `json:"target,omitempty"`
+	Result                string                      `json:"result,omitempty"`
+	ExecFP                string                      `json:"exec_fp,omitempty"`
+	ExecCertain           bool                        `json:"exec_certain,omitempty"`
+	Background            bool                        `json:"background,omitempty"`
+	OriginSeq             int64                       `json:"origin_seq,omitempty"`
+	ErrFPs                []string                    `json:"err_fps,omitempty"`
+	FailedTests           []string                    `json:"failed_tests,omitempty"`
+	Reliability           *event.Reliability          `json:"reliability,omitempty"`
 }
 
 var safeIdentifier = regexp.MustCompile(`^[a-z][a-z0-9_.]{0,63}$`)
@@ -49,6 +52,8 @@ func observationJSON(ev *event.Event) ([]byte, error) {
 	p.Verification = ev.Verification
 	p.RequirementChanges = ev.RequirementChanges
 	p.ResultObserved = ev.ResultObserved
+	p.ResultObservation = ev.ResultObservation
+	p.ShellChangeCandidates, p.ShellChangeReason = ev.ShellChangeCandidates, ev.ShellChangeReason
 	p.ObservedStop = ev.ObservedStop
 	p.StopObservation = ev.StopObservation
 	p.Execution = ev.Execution
@@ -122,6 +127,8 @@ func applyObservation(ev *event.Event, p observationPayload) {
 	ev.Verification = p.Verification
 	ev.RequirementChanges = p.RequirementChanges
 	ev.ResultObserved = p.ResultObserved
+	ev.ResultObservation = p.ResultObservation
+	ev.ShellChangeCandidates, ev.ShellChangeReason = p.ShellChangeCandidates, p.ShellChangeReason
 	ev.ObservedStop = p.ObservedStop
 	ev.StopObservation = p.StopObservation
 	ev.Execution = p.Execution

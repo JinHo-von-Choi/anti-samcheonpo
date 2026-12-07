@@ -25,6 +25,7 @@ import (
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/cost"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/detect"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/event"
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/fp"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/hostlimit"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/intent"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/intervene"
@@ -95,10 +96,19 @@ type Daemon struct {
 	ending    sync.WaitGroup
 	done      chan struct{}
 	swarm     swarmRegistry
+	agent     *AgentChannel
+	approvals approvalStore
 }
 
 // Run starts the daemon (blocking). It exits after Idle without requests.
 func Run(dbPath string, idle time.Duration) error {
+	return RunWithAgentChannel(dbPath, idle, AgentChannel{})
+}
+
+func RunWithAgentChannel(dbPath string, idle time.Duration, agent AgentChannel) error {
+	if err := agent.validate(); err != nil {
+		return err
+	}
 	if err := procgroup.MkdirAllPrivate(filepath.Join(config.Home(), "run")); err != nil {
 		return err
 	}
@@ -119,7 +129,16 @@ func Run(dbPath string, idle time.Duration) error {
 	if err != nil {
 		return err
 	}
+	defer ln.Close()
 	_ = os.Chmod(sock, 0o600)
+	var agentListener net.Listener
+	if agent.Socket != "" {
+		agentListener, err = agent.listen()
+		if err != nil {
+			return err
+		}
+		defer agentListener.Close()
+	}
 	db, err := ledger.Open(dbPath)
 	if err != nil {
 		ln.Close()
@@ -142,6 +161,11 @@ func Run(dbPath string, idle time.Duration) error {
 		return err
 	}
 	d := &Daemon{sessions: map[string]*Session{}, versions: map[string]string{}, db: db, prices: prices, last: time.Now(), Idle: idle, ln: ln, done: make(chan struct{})}
+	var agentAccept sync.WaitGroup
+	if agentListener != nil {
+		d.agent = &agent
+		agentAccept.Go(func() { d.acceptConnections(agentListener, true) })
+	}
 	go d.idleWatch()
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
@@ -153,30 +177,10 @@ func Run(dbPath string, idle time.Duration) error {
 		case <-d.done:
 		}
 	}()
-	for {
-		c, err := ln.Accept()
-		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
-				break
-			}
-			continue
-		}
-		if !samePeerUser(c) {
-			// another OS user must not read decisions or forge answers
-			_ = c.Close()
-			continue
-		}
-		d.serving.Add(1)
-		go func() {
-			defer d.serving.Done()
-			defer func() {
-				if r := recover(); r != nil {
-					fmt.Fprintf(os.Stderr, lang.T("samcheonpo: 요청 처리 중 오류: %v\n"), r)
-					_ = c.Close()
-				}
-			}()
-			d.serve(c)
-		}()
+	d.acceptConnections(ln, false)
+	if agentListener != nil {
+		_ = agentListener.Close()
+		agentAccept.Wait()
 	}
 	// streams such as the HUD hold a connection open until this closes; waiting
 	// for them first would block shutdown for as long as the reader stays idle
@@ -200,6 +204,38 @@ func Run(dbPath string, idle time.Duration) error {
 	}
 	_ = os.Remove(sock)
 	return finalErr
+}
+
+func (d *Daemon) acceptConnections(ln net.Listener, agent bool) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			continue
+		}
+		allowed := false
+		if agent {
+			uid, _, ok := linuxPeer(c)
+			allowed = ok && uid == d.agent.UID
+		} else {
+			allowed = samePeerUser(c)
+		}
+		if !allowed {
+			_ = c.Close()
+			continue
+		}
+		d.serving.Go(func() {
+			defer func() {
+				if r := recover(); r != nil {
+					fmt.Fprintf(os.Stderr, lang.T("samcheonpo: 요청 처리 중 오류: %v\n"), r)
+					_ = c.Close()
+				}
+			}()
+			d.serveChannel(c, agent)
+		})
+	}
 }
 
 // maxQuietWithSessions bounds how long open sessions keep an idle daemon.
@@ -404,10 +440,14 @@ func (d *Daemon) reapIdleSessions() {
 }
 
 func (d *Daemon) serve(c net.Conn) {
+	d.serveChannel(c, false)
+}
+
+func (d *Daemon) serveChannel(c net.Conn, agent bool) {
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(10 * time.Minute))
 	rd := bufio.NewReaderSize(c, 1<<20)
-	line, err := rd.ReadBytes('\n')
+	line, err := readSocketLine(rd, 34<<20)
 	if err != nil && len(line) == 0 {
 		return
 	}
@@ -421,6 +461,10 @@ func (d *Daemon) serve(c net.Conn) {
 		resp.Error = lang.T("잘못된 요청: ") + err.Error()
 	} else if req.V != ProtocolVersion {
 		resp.Error = fmt.Sprintf(lang.T("지원하지 않는 프로토콜 버전 %d"), req.V)
+	} else if agent && !d.agent.sanitize(&req) {
+		resp.Error = "request is unavailable on the agent socket"
+	} else if d.agent != nil && !agent && !controlEvent(req.Event) {
+		resp.Error = "hook events require the isolated agent socket"
 	} else if req.Event == "HUDStream" {
 		d.streamHUD(c, req)
 		return
@@ -457,7 +501,7 @@ func (d *Daemon) serve(c net.Conn) {
 	// receipt never becomes delivery proof. This wait runs after the reply
 	// and does not delay the hook.
 	_ = c.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
-	ackLine, err := rd.ReadBytes('\n')
+	ackLine, err := readSocketLine(rd, 1024)
 	if err != nil {
 		return
 	}
@@ -489,6 +533,11 @@ func (d *Daemon) handleWith(req Request, slot *ackSlot) (json.RawMessage, string
 	switch req.Event {
 	case "Ping":
 		return nil, "pong", nil
+	case "ControlStatus":
+		if d.agent != nil {
+			return nil, "separate_linux_uid", nil
+		}
+		return nil, "local_user", nil
 	case "ObservationStatus":
 		var in struct {
 			Session string `json:"session_id"`
@@ -529,7 +578,9 @@ func (d *Daemon) handleWith(req Request, slot *ackSlot) (json.RawMessage, string
 		if !tracked && version != "" {
 			ready = true
 		}
-		b, _ := json.Marshal(map[string]any{"version": version, "ready": ready, "tested": tested, "caps": caps, "shape_mismatch": d.shapeBad[in.Agent]})
+		exitPath, advicePath := adapter.EvidencePaths(in.Agent, caps)
+		b, _ := json.Marshal(map[string]any{"version": version, "ready": ready, "tested": tested, "caps": caps,
+			"shape_mismatch": d.shapeBad[in.Agent], "result_source": exitPath, "advice_path": advicePath})
 		d.mu.Unlock()
 		return nil, string(b), nil
 	case "Shutdown":
@@ -564,7 +615,20 @@ func (d *Daemon) handleWith(req Request, slot *ackSlot) (json.RawMessage, string
 		if err := json.Unmarshal(req.Payload, &in); err != nil {
 			return nil, "", err
 		}
+		if d.agent != nil && approvalRequired(in) {
+			return nil, "", errors.New("approval required on the control socket")
+		}
 		text, err := d.command(in)
+		return nil, text, err
+	case "PrepareApproval", "ApplyApproval":
+		if d.agent == nil {
+			return nil, "", errors.New("the separate control channel is disabled")
+		}
+		var in approvalRequest
+		if err := json.Unmarshal(req.Payload, &in); err != nil {
+			return nil, "", err
+		}
+		text, err := d.approve(req.Event == "ApplyApproval", in)
 		return nil, text, err
 	}
 	agent := req.Agent
@@ -597,6 +661,10 @@ func (d *Daemon) handleWith(req Request, slot *ackSlot) (json.RawMessage, string
 		inputs[i].Deadline = deadline
 		inputs[i].Ack = slot
 		inputs[i].PeerPID = req.peerPID
+		if d.agent != nil {
+			inputs[i].Cwd = d.agent.Root
+			inputs[i].TranscriptPath, inputs[i].AgentTranscriptPath = "", ""
+		}
 		out, err = d.handleHook(agent, ev, inputs[i])
 		if err != nil {
 			return nil, "", err
@@ -641,12 +709,12 @@ func (d *Daemon) session(id, agent, root, transcript string) (*Session, error) {
 	ingestHookMisses(d.db)
 	// Give the host its watch budget back before taking another one.
 	d.reclaimWatchers()
-	s, err := newSession(id, agent, root, transcript, d.db, d.prices, caps)
-	if reason := d.shapeBad[agent]; reason != "" {
-		s.shapeNote = reason
-	}
+	s, err := openSession(id, agent, root, transcript, d.db, d.prices, caps, d.agent != nil)
 	if err != nil {
 		return nil, err
+	}
+	if reason := d.shapeBad[agent]; reason != "" {
+		s.shapeNote = reason
 	}
 	s.hostVersion = d.versions[agent]
 	s.daemon = d
@@ -784,6 +852,10 @@ func (d *Daemon) command(in CommandInput) (string, error) {
 	}
 	s.opMu.RLock()
 	defer s.opMu.RUnlock()
+	return d.commandSession(s, in, nil)
+}
+
+func (d *Daemon) commandSession(s *Session, in CommandInput, authority *string) (string, error) {
 	s.mu.Lock()
 	closed := s.closed
 	s.mu.Unlock()
@@ -808,6 +880,12 @@ func (d *Daemon) command(in CommandInput) (string, error) {
 		}
 		if c == nil {
 			return "", errors.New(lang.T(".samcheonpo/contract.yml이 없다"))
+		}
+		if s.isolated && (c.PinTests == nil || !c.PinTests.None) {
+			return "", errors.New("isolated contracts require pin_tests: none")
+		}
+		if authority != nil && fp.Hash(string(raw)) != *authority {
+			return "", errors.New("the approved contract contents changed")
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -932,6 +1010,9 @@ func (d *Daemon) command(in CommandInput) (string, error) {
 	case "extend":
 		return d.extend(s, in.Arg)
 	case "rollback":
+		if s.isolated {
+			return "", errors.New("workspace rollback is unavailable on the isolated hook channel")
+		}
 		return s.rollback(in.Arg)
 	case "check":
 		res := s.checkpoint(false)

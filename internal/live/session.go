@@ -111,6 +111,7 @@ type Session struct {
 	ID, Agent, Root, Transcript string
 	Cfg                         config.Config
 	CfgHash                     string
+	isolated                    bool
 
 	mu               sync.Mutex
 	parser           *claude.Parser
@@ -145,7 +146,7 @@ type Session struct {
 	receiptPath   string
 	queue         chan *job
 	byTool        map[string]*event.Event
-	cursorMu      sync.Mutex
+	toolHookMu    sync.Mutex
 	cursorPre     map[string]json.RawMessage
 	cursorPosted  map[string]int
 	cursorInputs  map[string]json.RawMessage
@@ -234,7 +235,7 @@ type Session struct {
 	// positives. They are still delivered: the list marks the verdicts
 	// that need the user's attention, it never silences a rule.
 	noisyRules  []string
-	pendingRule map[string]string // queued agent message -> escalation key
+	pendingRule map[string]queuedAdvice // queued agent message -> escalation and output evidence
 	// pendingEdits are edits since the last verification; failedEdits are
 	// edits that already failed in the current task revision (any session).
 	pendingEdits      []pendingEdit
@@ -275,8 +276,10 @@ type Session struct {
 }
 
 type job struct {
-	ev   *event.Event
-	done chan []detect.Signal
+	agyResult *HookInput
+	agyFailed bool
+	ev        *event.Event
+	done      chan []detect.Signal
 }
 
 func (s *Session) activeAt() time.Time {
@@ -286,6 +289,10 @@ func (s *Session) activeAt() time.Time {
 }
 
 func newSession(id, agent, root, transcript string, db *ledger.DB, prices *cost.Table, caps adapter.Caps) (*Session, error) {
+	return openSession(id, agent, root, transcript, db, prices, caps, false)
+}
+
+func openSession(id, agent, root, transcript string, db *ledger.DB, prices *cost.Table, caps adapter.Caps, isolated bool) (*Session, error) {
 	if id == "" || id == "." || id == ".." || len(id) > 240 || strings.ContainsAny(id, "/\\\x00\r\n") {
 		return nil, fmt.Errorf("%s", lang.T("안전하지 않은 세션 ID"))
 	}
@@ -299,12 +306,23 @@ func newSession(id, agent, root, transcript string, db *ledger.DB, prices *cost.
 			return nil, err
 		}
 	}
-	cfg, _, err := config.Load(root)
+	settingsRoot := root
+	if isolated {
+		settingsRoot = ""
+	}
+	cfg, _, err := config.Load(settingsRoot)
 	if err != nil {
 		return nil, err
 	}
-	s := &Session{ID: id, Agent: agent, Root: root, Transcript: transcript, Cfg: cfg, CfgHash: config.Hash(cfg), db: db, prices: prices, caps: caps,
-		byTool: map[string]*event.Event{}, msgEvents: map[string]*event.Event{}, usageTargets: map[string][]*event.Event{}, usageSeen: map[string]event.Usage{}, awaiting: map[string]*event.Event{}, flushed: map[string]bool{}, shell: map[string]bool{}, checks: map[string]CheckResult{}, advised: map[string]bool{}, failedEdits: map[string]ledger.FailedAttempt{}, pendingRule: map[string]string{}, released: map[string]bool{}, heldStops: map[string]bool{}, queue: make(chan *job, eventQueueSize), workerDone: make(chan struct{}), lastActive: time.Now()}
+	if isolated {
+		cfg.Verify.Baseline = "off"
+		cfg.IronLaws.Enabled = false
+		cfg.Trim.Enabled = false
+		cfg.Quality.Critique.Enabled = false
+		cfg.Detectors.S3.Judge.Provider = ""
+	}
+	s := &Session{ID: id, Agent: agent, Root: root, Transcript: transcript, Cfg: cfg, CfgHash: config.Hash(cfg), isolated: isolated, db: db, prices: prices, caps: caps,
+		byTool: map[string]*event.Event{}, msgEvents: map[string]*event.Event{}, usageTargets: map[string][]*event.Event{}, usageSeen: map[string]event.Usage{}, awaiting: map[string]*event.Event{}, flushed: map[string]bool{}, shell: map[string]bool{}, checks: map[string]CheckResult{}, advised: map[string]bool{}, failedEdits: map[string]ledger.FailedAttempt{}, pendingRule: map[string]queuedAdvice{}, released: map[string]bool{}, heldStops: map[string]bool{}, queue: make(chan *job, eventQueueSize), workerDone: make(chan struct{}), lastActive: time.Now()}
 	s.applyOverrides()
 	s.parser = claude.NewParser(transcript)
 	s.parser.Session.ID = id
@@ -326,8 +344,10 @@ func newSession(id, agent, root, transcript string, db *ledger.DB, prices *cost.
 			}
 		}
 	}
-	s.ws = NewWorkspace(root)
-	s.runner = &Runner{Root: root, WS: s.ws, Timeout: time.Duration(cfg.Checkpoint.TimeoutSec) * time.Second, Busy: s.shellBusy, Contended: s.heavyBusy, Hold: s.holdCheckpoint}
+	s.ws = newWorkspace(root, !isolated)
+	if !isolated {
+		s.runner = &Runner{Root: root, WS: s.ws, Timeout: time.Duration(cfg.Checkpoint.TimeoutSec) * time.Second, Busy: s.shellBusy, Contended: s.heavyBusy, Hold: s.holdCheckpoint}
+	}
 	s.loadContract()
 	s.loadDemotions()
 	if err := s.restoreIntent(); err != nil {
@@ -358,7 +378,10 @@ func newSession(id, agent, root, transcript string, db *ledger.DB, prices *cost.
 		s.censorRecoveries("session_restarted_before_effect_observation")
 	}
 	s.eng = detect.NewEngine(cfg, s.engineContract(), s.acc.State == contract.StateAccepted, "live", root, id, "")
-	s.eng.Tracked = TrackedLookup(root)
+	s.eng.DisableWorkspaceReads = isolated
+	if !isolated {
+		s.eng.Tracked = TrackedLookup(root)
+	}
 	if f := vocabBaselineFor(s.Agent); f != nil {
 		s.eng.VocabBaseline = f
 	}
@@ -396,12 +419,16 @@ func newSession(id, agent, root, transcript string, db *ledger.DB, prices *cost.
 	// A failed watch is kept, not discarded: the workspace records the
 	// state, and the session reports it so that "available" never hides a
 	// blind monitor.
-	_ = s.ws.Watch(4000)
-	go func() {
-		ctx, cancel := withTimeout(60 * time.Second)
-		defer cancel()
-		_, _ = s.ws.Compute(ctx)
-	}()
+	if isolated {
+		s.ws.markWatchUnavailable("isolated_agent_workspace")
+	} else {
+		_ = s.ws.Watch(4000)
+		go func() {
+			ctx, cancel := withTimeout(60 * time.Second)
+			defer cancel()
+			_, _ = s.ws.Compute(ctx)
+		}()
+	}
 	go s.worker()
 	return s, nil
 }
@@ -517,6 +544,10 @@ const pinCheckEvery = 5 * time.Second
 // daemon was down, another tool), or a collection file appeared next to
 // one. The files are hashed again only after the workspace changed.
 func (s *Session) withPinDrift(a contract.Acceptance) contract.Acceptance {
+	if s.isolated && (len(a.Pins) > 0 || len(a.PinDirs) > 0) {
+		a.State = contract.StateStale
+		return a
+	}
 	if a.State != contract.StateAccepted || (len(a.Pins) == 0 && len(a.PinDirs) == 0) {
 		return a
 	}
@@ -630,10 +661,18 @@ func (s *Session) worker() {
 	for j := range s.queue {
 		ev := j.ev
 		s.mu.Lock()
+		if j.agyResult != nil {
+			j.done <- s.resolveAgyResult(ev, *j.agyResult, j.agyFailed)
+			s.mu.Unlock()
+			continue
+		}
 		tool := ev.Kind == event.KindTool
+		before := ev.ShellBefore
+		reason := ev.ShellChangeReason
+		resultKnown := shellResultKnown(ev)
 		s.mu.Unlock()
 		var after string
-		if tool {
+		if tool && !s.isolated {
 			if cur, fresh := s.ws.Current(); fresh {
 				after = cur
 			} else {
@@ -644,7 +683,13 @@ func (s *Session) worker() {
 				cancel()
 			}
 		}
+		changed, reason := s.shellCandidateChanges(before, reason, resultKnown)
 		s.mu.Lock()
+		if ev.ResultObservation == nil || ev.ResultObservation.Source != "transcript_missing" {
+			ev.ShellBefore = nil
+			ev.ShellChangeCandidates, ev.ShellChangeReason = changed, reason
+			s.noteShellChanges(ev)
+		}
 		if n := s.queueRejected.Load(); n > savedGap && s.db != nil {
 			err := s.db.SaveObservationGap(s.Agent, s.ID, n)
 			s.recordStorageError(err)
@@ -847,14 +892,14 @@ func (s *Session) deliver(sigs []detect.Signal) {
 				s.userMsg = append(s.userMsg, s.withLabelHint(m, v))
 			} else {
 				s.pending = append(s.pending, m)
-				s.pendingRule[m] = s.adviceKey(v)
+				s.pendingRule[m] = queuedAdvice{key: s.adviceKey(v), verdict: v.ID}
 			}
 			s.record(v, channel)
 		case v.Level >= detect.L2:
 			if attempt.Route == "advice" {
 				m := armMessage(v, intervene.Agent(v, ctx, "fact"), attempt, prescription)
 				s.pending = append(s.pending, m)
-				s.pendingRule[m] = s.adviceKey(v)
+				s.pendingRule[m] = queuedAdvice{key: s.adviceKey(v), verdict: v.ID}
 			}
 			um := intervene.User(v, ctx)
 			if attempt.Route == "user" {
@@ -952,6 +997,9 @@ const maxLocateBytes = 2 << 20
 // agent can go straight to it. A file that moved on or is too large keeps
 // the candidate without a line.
 func (s *Session) locateMetaLines(v *detect.Signal) {
+	if s.isolated {
+		return
+	}
 	hits, ok := v.Facts["hits"].([]detect.MetaHit)
 	if v.Rule != detect.RuleArtifactMeta || !ok {
 		return
@@ -1141,6 +1189,10 @@ func (s *Session) recordStorageError(err error) {
 // enqueue sends an event to the worker and waits up to wait for its signals.
 func (s *Session) enqueue(ev *event.Event, wait time.Duration) {
 	j := &job{ev: ev, done: make(chan []detect.Signal, 1)}
+	s.enqueueJob(j, wait)
+}
+
+func (s *Session) enqueueJob(j *job, wait time.Duration) {
 	s.queueMu.Lock()
 	if s.queueClosed {
 		s.queueMu.Unlock()
@@ -1165,6 +1217,30 @@ func (s *Session) enqueue(ev *event.Event, wait time.Duration) {
 	}
 }
 
+// resolveAgyResult enriches an already observed call without recounting usage
+// or treating a late pass as fresh verification. Called by the worker.
+func (s *Session) resolveAgyResult(ev *event.Event, in HookInput, failure bool) []detect.Signal {
+	if ev.ResultObservation == nil || ev.ResultObservation.Source != "transcript_missing" || ev.SourceRef == "" {
+		return nil
+	}
+	s.parser.HookToolResult(ev.CallID, in.ToolResponse, failure, in.Error)
+	ev.ResultObservation = in.ResultObservation
+	if ev.Tool == event.ToolShell && ev.WSAfter != "" {
+		if after, fresh := s.ws.Current(); fresh && after == ev.WSAfter {
+			ev.ShellChangeCandidates, ev.ShellChangeReason = s.shellCandidateChanges(ev.ShellBefore, ev.ShellChangeReason, shellResultKnown(ev))
+			s.noteShellChanges(ev)
+		} else if len(ev.ShellBefore) != 0 {
+			ev.ShellChangeReason = "shell_write_result_unverified"
+		}
+	}
+	ev.ShellBefore = nil
+	s.observeVerification(ev)
+	sigs := s.eng.ObserveResolvedFailure(ev)
+	s.persistEvent(ev)
+	s.deliver(sigs)
+	return sigs
+}
+
 // takePending returns and clears queued agent nudges and user messages.
 func (s *Session) takePendingFor(hook string, ack *ackSlot) (string, string) {
 	s.mu.Lock()
@@ -1183,8 +1259,9 @@ func (s *Session) takePendingFor(hook string, ack *ackSlot) (string, string) {
 			s.pending = append([]string{anchor}, s.pending...)
 		}
 		for _, m := range s.pending {
-			if key := s.pendingRule[m]; key != "" {
-				s.noteAdvice(ack, key)
+			if advice, ok := s.pendingRule[m]; ok {
+				s.noteAdvice(ack, advice.key)
+				s.noteIntervention(ack, advice.verdict)
 			}
 		}
 		clear(s.pendingRule)
@@ -1278,6 +1355,13 @@ func (s *Session) checkpoint(mid bool) []CheckResult {
 	s.mu.Unlock()
 	if c == nil || !accepted {
 		return nil
+	}
+	if s.runner == nil {
+		var skipped []CheckResult
+		for _, check := range c.MachineChecks() {
+			skipped = append(skipped, CheckResult{ID: check.ID, Command: check.Check, Skipped: "run this check from the isolated agent account"})
+		}
+		return skipped
 	}
 	res := s.runner.RunTaskRevision(c.MachineChecks(), mid, side, taskID, intentRevision, s.ID)
 	s.mu.Lock()
@@ -1656,6 +1740,9 @@ func st0(s *Session) []*event.Event { return s.eng.St.Events }
 
 // handoffDoc writes an L4 handoff document.
 func (s *Session) handoffDoc(reason string) string {
+	if s.isolated {
+		return ""
+	}
 	dir := filepath.Join(contract.Dir(s.Root), "handoff")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return ""

@@ -182,6 +182,9 @@ func runAgent(event, agent string, stdin io.Reader, stdout, diagnostics io.Write
 	}
 	socks := sockpath.Candidates()
 	noSpawn := os.Getenv("SAMCHEONPO_NO_SPAWN") == "1"
+	if socket := os.Getenv("SAMCHEONPO_HOOK_SOCKET"); socket != "" {
+		socks, noSpawn = []string{socket}, true
+	}
 	conn, err := dialAny(socks)
 	if err != nil && !noSpawn {
 		// a daemon this hook starts listens where this environment points

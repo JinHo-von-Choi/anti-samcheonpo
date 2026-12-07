@@ -116,6 +116,26 @@ var Profiles = map[string]Profile{
 		StatusLine: false, UserMessage: false, PostFailure: true, ExitInHook: true, SessionEndBudget: 3 * time.Second}},
 }
 
+// EvidencePaths describes declarations, independently of session delivery.
+func EvidencePaths(agent string, c Caps) (exit, advice string) {
+	exit = "unverified"
+	switch {
+	case agent == "agy", agent == "codex" && !c.ExitInHook:
+		exit = "transcript_or_hook"
+	case c.ExitInHook, c.PostFailure:
+		exit = "hook"
+	}
+	switch {
+	case c.InjectPost:
+		advice = "tool_result"
+	case c.PromptInject, c.InjectPre:
+		advice = "next_request"
+	default:
+		advice = "unavailable"
+	}
+	return exit, advice
+}
+
 // ObserveOnly is used for unknown agents and untested versions.
 var ObserveOnly = Caps{SessionEndBudget: time.Second}
 

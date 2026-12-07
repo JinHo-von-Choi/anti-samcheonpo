@@ -143,7 +143,7 @@ const maxBodyFile = 64 << 10
 // so it reads none.
 func (e *Engine) publishedText(ev *event.Event) (string, string) {
 	kind, text := classify.Published(cmdOf(ev))
-	if kind == classify.PublishNone || kind == classify.PublishPush || e.Mode != "live" {
+	if kind == classify.PublishNone || kind == classify.PublishPush || e.Mode != "live" || e.DisableWorkspaceReads {
 		return kind, text
 	}
 	if ev.PublishBody == nil {

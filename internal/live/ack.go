@@ -1,5 +1,10 @@
 package live
 
+type queuedAdvice struct {
+	key     string
+	verdict string
+}
+
 // ackSlot holds what one hook response delivers to the agent: advice keys
 // whose repetition may later be blocked, and escalated blocks that count
 // against the per-session cap. Nothing is recorded until the hook client

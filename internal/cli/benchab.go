@@ -43,6 +43,9 @@ func benchABCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := cfg.PrepareHookAudit(cmd.Context(), work); err != nil {
+				return err
+			}
 			f, err := os.OpenFile(out, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 			if err != nil {
 				return err

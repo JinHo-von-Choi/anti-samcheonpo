@@ -76,6 +76,9 @@ type Engine struct {
 	Accepted  bool
 	Mode      string // live | audit
 	Root      string
+	// DisableWorkspaceReads restricts analysis to the inline hook payload
+	// when the live workspace belongs to a separate OS trust boundary.
+	DisableWorkspaceReads bool
 	// Tracked reports a string the project's tracked files already carry;
 	// nil treats every string as new.
 	Tracked func(string) bool
@@ -472,6 +475,19 @@ func (e *Engine) tool(ev *event.Event, sigs *[]Signal) {
 	e.verifyRatio(ev, sigs)
 	e.memoryRot(ev, sigs)
 	e.marathon(ev, sigs)
+}
+
+// ObserveResolvedFailure takes a newly known failed check into account without
+// recounting the call or superseding a newer check or request.
+func (e *Engine) ObserveResolvedFailure(ev *event.Event) []Signal {
+	if !ExecutedVerify(ev) || !failing(ev) || !e.inCurrentRequest(ev) ||
+		e.St.lastVerify != nil && e.St.lastVerify.Seq >= ev.Seq {
+		return nil
+	}
+	var sigs []Signal
+	e.testTrustObserve(ev, &sigs)
+	e.verification(ev, &sigs)
+	return e.combine(ev, sigs)
 }
 
 func (e *Engine) nondeterministic(norm string) bool {

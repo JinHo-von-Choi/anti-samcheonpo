@@ -15,6 +15,11 @@ func Shell(command string) *exec.Cmd { return exec.Command("/bin/sh", "-c", comm
 // ShellName names the interpreter Shell uses.
 func ShellName() string { return "sh" }
 
+// OpenFileForInspection avoids blocking if a path is replaced by a pipe.
+func OpenFileForInspection(root *os.Root, path string) (*os.File, error) {
+	return root.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+}
+
 // Set puts the command in its own process group so Kill can end it whole.
 func Set(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }
 

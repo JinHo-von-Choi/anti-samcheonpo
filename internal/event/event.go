@@ -84,6 +84,11 @@ type StopObservation struct {
 	OutcomeGated   *bool  `json:"outcome_gated,omitempty"`
 }
 
+type ResultObservation struct {
+	Source  string `json:"source"`
+	DelayMS int64  `json:"delay_ms,omitempty"`
+}
+
 // Event is one normalized occurrence in an agent session.
 type Event struct {
 	Verification       *verification.Observation `json:"verification,omitempty"`
@@ -92,6 +97,7 @@ type Event struct {
 	ActionFP           string                    `json:"action_fp,omitempty"`
 	ResearchLinks      []ResearchLink            `json:"research_links,omitempty"`
 	ResultObserved     bool                      `json:"result_observed,omitempty"`
+	ResultObservation  *ResultObservation        `json:"result_observation,omitempty"`
 	ObservedStop       bool                      `json:"observed_stop,omitempty"`
 	StopObservation    *StopObservation          `json:"stop_observation,omitempty"`
 	RequirementChanges []RequirementChange       `json:"requirement_changes,omitempty"`
@@ -177,8 +183,11 @@ type Event struct {
 	// ShellWrites and ShellPatches are transient: the files a shell command
 	// names as written, and the patch files it applies, as written in the
 	// command (relative to Dir or absolute, possibly glob patterns).
-	ShellWrites  []string `json:"-"`
-	ShellPatches []string `json:"-"`
+	ShellWrites           []string          `json:"-"`
+	ShellPatches          []string          `json:"-"`
+	ShellChangeCandidates []string          `json:"shell_change_candidates,omitempty"`
+	ShellChangeReason     string            `json:"shell_change_reason,omitempty"`
+	ShellBefore           map[string]string `json:"-"`
 	// PublishBody is transient: the text of the files a publishing command
 	// reads its message from, read once before the command ran (nil: not
 	// read yet). The command may delete the file once it is done with it.

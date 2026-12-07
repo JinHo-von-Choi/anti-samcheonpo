@@ -49,6 +49,11 @@ pub fn path() -> String {
 /// without `XDG_RUNTIME_DIR` resolves a different path from the login session
 /// that started the daemon. An explicit `SAMCHEONPO_HOME` has one socket.
 pub fn candidates() -> Vec<String> {
+    if let Ok(socket) = std::env::var("SAMCHEONPO_HOOK_SOCKET") {
+        if !socket.is_empty() {
+            return vec![socket];
+        }
+    }
     let mut out = vec![path()];
     if !std::env::var("SAMCHEONPO_HOME")
         .unwrap_or_default()

@@ -32,7 +32,7 @@ func (s *Session) goldenCapture(seq int64, reason string) {
 		if _, untracked := s.rb.untracked[rel]; untracked || f.absent {
 			continue
 		}
-		if _, owned := s.rb.agentHash[rel]; !owned {
+		if _, owned := s.rb.agentHash[rel]; !owned || s.rb.shellSeq[rel] > s.rb.agentSeq[rel] {
 			continue
 		}
 		files[rel] = patch.File{Data: f.data, Mode: f.mode}

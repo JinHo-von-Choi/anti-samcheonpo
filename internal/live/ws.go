@@ -69,8 +69,15 @@ const MaxFiles = 50000
 
 // NewWorkspace prepares a workspace for root.
 func NewWorkspace(root string) *Workspace {
+	return newWorkspace(root, true)
+}
+
+func newWorkspace(root string, gitAllowed bool) *Workspace {
 	w := &Workspace{Root: root, cache: map[string]statEntry{}, dirty: true}
 	w.life, w.stop = context.WithCancel(context.Background())
+	if !gitAllowed {
+		return w
+	}
 	// one query answers both questions; the git directory does not move, so
 	// each fingerprint saves a process start
 	if out, err := exec.Command("git", "-C", root, "rev-parse", "--is-inside-work-tree", "--absolute-git-dir").Output(); err == nil {

@@ -45,6 +45,9 @@ func (e *Engine) WrittenPaths(ev *event.Event) []string {
 	}
 	for _, p := range ev.ShellWrites {
 		if strings.ContainsAny(p, "*?[") {
+			if e.DisableWorkspaceReads {
+				continue
+			}
 			matches, _ := filepath.Glob(e.shellAbs(ev, p))
 			if len(matches) > maxGlobWrites {
 				matches = matches[:maxGlobWrites]
@@ -55,6 +58,9 @@ func (e *Engine) WrittenPaths(ev *event.Event) []string {
 			continue
 		}
 		add(e.projectRel(ev, p))
+	}
+	if e.DisableWorkspaceReads {
+		return out
 	}
 	for _, pf := range ev.ShellPatches {
 		abs := e.shellAbs(ev, pf)

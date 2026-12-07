@@ -29,7 +29,7 @@ Linux x86-64 예시:
 
 ```sh
 sha256sum --ignore-missing -c SHA256SUMS
-tar -xzf samcheonpo_0.15.0_linux_amd64.tar.gz
+tar -xzf samcheonpo_0.16.0_linux_amd64.tar.gz
 mkdir -p ~/.local/bin
 cp samcheonpo samcheonpo-hook ~/.local/bin/
 export PATH="$HOME/.local/bin:$PATH"
@@ -69,6 +69,8 @@ Antigravity CLI(`agy`), MiniMax Code, GitHub Copilot 등도 연결할 수 있습
 | 안내한 다음 행동을 에이전트에게 전달 | `samcheonpo cmd steer` |
 
 Claude Code에서는 `/samcheonpo:summary`, `/samcheonpo:keep normal` 같은 슬래시 명령도 사용할 수 있습니다. Codex는 위 터미널 명령을 사용합니다.
+
+Linux에서 에이전트를 별도 계정으로 운영할 때는 승인 명령을 관리자 계정에 둘 수 있습니다. [승인 채널 분리](docs/enterprise-deployment.md)
 
 ## 언제 작업을 막나요?
 

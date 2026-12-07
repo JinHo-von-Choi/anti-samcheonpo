@@ -33,6 +33,7 @@ func liveCommands() []*cobra.Command {
 func daemonCmd() *cobra.Command {
 	var idle time.Duration
 	var requireStatusPromptSuppression bool
+	var isolated live.AgentChannel
 	c := &cobra.Command{
 		Use:   "daemon",
 		Short: lang.T("실시간 판정 데몬 (훅이 자동으로 띄운다)"),
@@ -46,12 +47,15 @@ func daemonCmd() *cobra.Command {
 					return fmt.Errorf("the trial monitor requires rollout.suppress_status_prompt")
 				}
 			}
-			return live.Run(dbPath(), idle)
+			return live.RunWithAgentChannel(dbPath(), idle, isolated)
 		},
 	}
 	c.Flags().DurationVar(&idle, "idle", 30*time.Minute, lang.T("요청이 없으면 종료할 시간"))
 	c.Flags().BoolVar(&requireStatusPromptSuppression, "require-status-prompt-suppression", false, "require status prompt suppression in the trial monitor")
 	_ = c.Flags().MarkHidden("require-status-prompt-suppression")
+	c.Flags().StringVar(&isolated.Socket, "agent-socket", "", "socket for the separate Linux agent account")
+	c.Flags().StringVar(&isolated.Root, "agent-workspace", "", "workspace attached to the separate agent socket")
+	c.Flags().IntVar(&isolated.UID, "agent-uid", 0, "Linux UID accepted by the separate agent socket")
 	return c
 }
 
@@ -117,7 +121,7 @@ func slashCmd() *cobra.Command {
 			wd, _ := os.Getwd()
 			// slash commands pass their arguments unquoted ("apply 1a2b3c4d")
 			arg := strings.Join(args[1:], " ")
-			text, errText, ok := hookclient.Query("Command", live.CommandInput{Name: args[0], Root: wd, Session: os.Getenv("CLAUDE_SESSION_ID"), Arg: arg}, 170*time.Second)
+			text, errText, ok := live.RequestCommand(hookclient.Query, live.CommandInput{Name: args[0], Root: wd, Session: os.Getenv("CLAUDE_SESSION_ID"), Arg: arg}, 170*time.Second)
 			if !ok {
 				return fmt.Errorf("%s", lang.T("삼천포 데몬에 연결하지 못했다. 에이전트 세션이 시작되면 자동으로 뜬다"))
 			}
@@ -274,8 +278,10 @@ func benchHookCmd() *cobra.Command {
 			if n < 1 || n > 10000 {
 				return fmt.Errorf("%s", lang.T("n은 1~10000이어야 한다"))
 			}
-			if input != "read" && input != "tree" && input != "corrections" {
-				return fmt.Errorf(lang.T("알 수 없는 입력 %q (read | tree | corrections)"), input)
+			switch input {
+			case "read", "shell-write", "tree", "corrections":
+			default:
+				return fmt.Errorf("unknown input profile %q (read | shell-write | tree | corrections)", input)
 			}
 			exe, err := os.Executable()
 			if err != nil {
@@ -408,7 +414,7 @@ func benchHookCmd() *cobra.Command {
 				fmt.Fprintf(cmd.OutOrStdout(), lang.T("구간 진단: 입력/소켓/출력 처리 p95 %v, 프로세스 시작·종료/부모 대기 p95 %v (각각의 분포; 합산 불가)\n"), handling[int(.95*float64(n-1))], overhead[int(.95*float64(n-1))])
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), lang.T("응답 %d/%d, 타임아웃 %d, 실패 %d, 첫 요청 수신 %t, 도구 수신 %d/%d, 큐 누락 %d\n"), responses, n, timeouts, failures, observed.Prompts == 1+len(prompts), observed.ToolCalls, n, observed.QueueRejected)
-			if input != "read" {
+			if input == "tree" || input == "corrections" {
 				// a long completion report at the turn end: the claims, the
 				// deliverables and the language are read there
 				var stops []time.Duration
@@ -474,7 +480,7 @@ func benchHookCmd() *cobra.Command {
 		},
 	}
 	c.Flags().IntVar(&n, "n", 200, lang.T("반복 횟수"))
-	c.Flags().StringVar(&input, "input", "read", lang.T("반복 입력: read(파일 읽기), tree(큰 트리의 시험 명령), corrections(교정 규칙 여러 개가 걸린 명령)"))
+	c.Flags().StringVar(&input, "input", "read", "input profile: read, shell-write, tree, corrections")
 	c.Flags().IntVar(&maxTimeouts, "max-timeouts", -1, lang.T("허용할 타임아웃 횟수 (-1이면 반복 횟수의 1%, 최소 1회; 0이면 느린 기동도 한 번도 허용하지 않는다)"))
 	c.Flags().DurationVar(&p95Max, "p95-max", 10*time.Millisecond, lang.T("p95 상한 (0이면 검사하지 않음; 처리 구간 분포가 있으면 그 p95에, 없으면 기동을 포함한 전체 왕복에 적용)"))
 	c.Flags().DurationVar(&handlingMax, "handling-p95-max", 0, lang.T("입력/소켓/출력 처리 구간 p95 상한 (0이면 검사하지 않음; 러너 부하에 덜 흔들리는 회귀 기준)"))
@@ -628,6 +634,17 @@ var benchLongReport = strings.Repeat("변경을 반영했습니다. 테스트를
 // corrections repeats a command checked against several correction rules.
 func benchInput(input, project string) (tool string, toolInput map[string]string, prompts []string, err error) {
 	switch input {
+	case "shell-write":
+		var files []string
+		content := []byte(strings.Repeat("line\n", 12_000))
+		for i := 0; i < 8; i++ {
+			name := fmt.Sprintf("data-%d.txt", i)
+			if err := os.WriteFile(filepath.Join(project, name), content, 0o600); err != nil {
+				return "", nil, nil, err
+			}
+			files = append(files, name)
+		}
+		return "Bash", map[string]string{"command": "sed -i s/line/text/ " + strings.Join(files, " ")}, nil, nil
 	case "tree":
 		if err := os.WriteFile(filepath.Join(project, "go.mod"), []byte("module bench\n\ngo 1.22\n"), 0o600); err != nil {
 			return "", nil, nil, err

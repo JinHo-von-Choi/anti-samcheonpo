@@ -27,30 +27,31 @@ import (
 const scheduledRunEnd = "scheduled_run_end"
 
 type HookInput struct {
-	AgentTranscriptPath string           `json:"agent_transcript_path,omitempty"`
-	AgentID             string           `json:"agent_id,omitempty"`
-	ChildStop           bool             `json:"-"`
-	PeerPID             int              `json:"-"`
-	Reason              string           `json:"reason,omitempty"`
-	Resources           []ResourceClaim  `json:"resources,omitempty"`
-	Cursor              *cursorEvidence  `json:"-"`
-	Copilot             *copilotEvidence `json:"-"`
-	Mcode               *mcodeEvidence   `json:"-"`
-	SessionID           string           `json:"session_id"`
-	TranscriptPath      string           `json:"transcript_path"`
-	Cwd                 string           `json:"cwd"`
-	HookEventName       string           `json:"hook_event_name"`
-	ToolName            string           `json:"tool_name"`
-	ToolInput           json.RawMessage  `json:"tool_input"`
-	ToolResponse        json.RawMessage  `json:"tool_response"`
-	ToolUseID           string           `json:"tool_use_id"`
-	Error               string           `json:"error"`
-	Prompt              string           `json:"prompt"`
-	StopHookActive      bool             `json:"stop_hook_active"`
-	ObservedStop        bool             `json:"-"`
-	LastMessage         string           `json:"last_assistant_message"`
-	Source              string           `json:"source"`
-	Trigger             string           `json:"trigger"`
+	AgentTranscriptPath string                   `json:"agent_transcript_path,omitempty"`
+	AgentID             string                   `json:"agent_id,omitempty"`
+	ChildStop           bool                     `json:"-"`
+	PeerPID             int                      `json:"-"`
+	Reason              string                   `json:"reason,omitempty"`
+	Resources           []ResourceClaim          `json:"resources,omitempty"`
+	Cursor              *cursorEvidence          `json:"-"`
+	Copilot             *copilotEvidence         `json:"-"`
+	Mcode               *mcodeEvidence           `json:"-"`
+	SessionID           string                   `json:"session_id"`
+	TranscriptPath      string                   `json:"transcript_path"`
+	Cwd                 string                   `json:"cwd"`
+	HookEventName       string                   `json:"hook_event_name"`
+	ToolName            string                   `json:"tool_name"`
+	ToolInput           json.RawMessage          `json:"tool_input"`
+	ToolResponse        json.RawMessage          `json:"tool_response"`
+	ToolUseID           string                   `json:"tool_use_id"`
+	Error               string                   `json:"error"`
+	Prompt              string                   `json:"prompt"`
+	StopHookActive      bool                     `json:"stop_hook_active"`
+	ObservedStop        bool                     `json:"-"`
+	ResultObservation   *event.ResultObservation `json:"-"`
+	LastMessage         string                   `json:"last_assistant_message"`
+	Source              string                   `json:"source"`
+	Trigger             string                   `json:"trigger"`
 	// ParentSessionID is lineage a plugin states when it spawned this session
 	// for another one; it is evidence only when the plugin sends it.
 	ParentSessionID string `json:"parent_session_id"`
@@ -106,7 +107,9 @@ func (d *Daemon) handleHook(agent, name string, in HookInput) (json.RawMessage, 
 		var result map[string]any
 		_ = json.Unmarshal(filtered, &result)
 		hs, _ := result["hookSpecificOutput"].(map[string]any)
-		carried := name == "PreToolUse" && (hs["permissionDecision"] == "deny" || hs["additionalContext"] != nil) || name == "Stop" && result["decision"] == "block"
+		carried := hs["additionalContext"] != nil ||
+			name == "PreToolUse" && hs["permissionDecision"] == "deny" ||
+			name == "Stop" && result["decision"] == "block"
 		if !carried {
 			in.Ack.interventions = nil
 		}
@@ -461,6 +464,9 @@ func (s *Session) onPrompt(in HookInput) json.RawMessage {
 	needDraft := newTask && (s.c == nil || s.acc.State == contract.StateDone) && s.acc.State != contract.StateSkipped
 	hasIntent := (!needDraft || s.intentRevision != nil && s.acc.State != contract.StateDone) && !cancelled
 	change := intent.ClassifyChange(intent.User, in.Prompt, hasIntent)
+	if s.isolated && (change.Kind == intent.Redirect || change.Kind == intent.Cancelled) {
+		change = intent.Change{Kind: intent.Followup, Goal: in.Prompt}
+	}
 	if change.Kind == intent.Redirect {
 		acc, err := contract.RequestChange(s.Root, change.Goal)
 		if err != nil {
@@ -488,7 +494,7 @@ func (s *Session) onPrompt(in HookInput) json.RawMessage {
 	}
 	// Observation-only by default: ask for a draft only when the user turned
 	// drafts on or already keeps a contract file.
-	if s.Cfg.Rollout.Mode != "shadow" && needDraft && change.Kind != intent.Ignored && (s.Cfg.Contract.Draft == "on" || s.c != nil) {
+	if !s.isolated && s.Cfg.Rollout.Mode != "shadow" && needDraft && change.Kind != intent.Ignored && (s.Cfg.Contract.Draft == "on" || s.c != nil) {
 		// The card and its command menu are for the user; the agent only gets
 		// the draft request, so it never stops to wait for an acceptance.
 		draft := contract.DraftRequestIn(s.language(), contract.Candidates(s.Root), in.Prompt) + "\n" + s.pick(draftContinueNote, draftContinueNoteEnglish)
@@ -625,8 +631,8 @@ func (s *Session) onPreTool(in HookInput) json.RawMessage {
 	if s.Agent != "cursor" {
 		return s.onPreToolOnce(in)
 	}
-	s.cursorMu.Lock()
-	defer s.cursorMu.Unlock()
+	s.toolHookMu.Lock()
+	defer s.toolHookMu.Unlock()
 	s.mu.Lock()
 	if s.byTool[in.ToolUseID] != nil {
 		out := s.cursorPre[in.ToolUseID]
@@ -667,7 +673,7 @@ func (s *Session) onPreToolOnce(in HookInput) json.RawMessage {
 			"permissionDecisionReason": s.pick(userOnlyReason, userOnlyReasonEnglish),
 		}})
 	}
-	if ev.Category == event.CatProduce {
+	if !s.isolated && ev.Category == event.CatProduce {
 		s.trackBefore(in, ev.CallID, ev.Paths)
 	}
 	var superseded []*event.Event
@@ -781,7 +787,10 @@ func (s *Session) onPreToolOnce(in HookInput) json.RawMessage {
 		if pre := s.eng.FullBudgetPre(ev); pre != nil {
 			deny, sig = true, pre
 		} else {
-			s.snapshotShellTests(ev)
+			if !s.isolated {
+				s.snapshotShellTests(ev)
+				s.snapshotShellCandidates(ev, deadline)
+			}
 			s.holdHeavy(ev)
 			// A parallel call can arrive before the result of this one.
 			s.eng.NoteAllowed(ev)
@@ -849,7 +858,10 @@ func (s *Session) onPreToolOnce(in HookInput) json.RawMessage {
 		}
 		// the call runs: its tests are compared and its whole-suite
 		// allowance is spent as for an unjudged call
-		s.snapshotShellTests(ev)
+		if !s.isolated {
+			s.snapshotShellTests(ev)
+			s.snapshotShellCandidates(ev, preDeadline(in.Deadline))
+		}
 		s.holdHeavy(ev)
 		s.eng.NoteAllowed(ev)
 		s.mu.Unlock()
@@ -919,9 +931,9 @@ func (s *Session) storeAfterAnswer(store func()) {
 }
 
 func (s *Session) onPostTool(in HookInput, failure bool) json.RawMessage {
-	if s.Agent == "cursor" {
-		s.cursorMu.Lock()
-		defer s.cursorMu.Unlock()
+	if s.Agent == "cursor" || s.Agent == "agy" {
+		s.toolHookMu.Lock()
+		defer s.toolHookMu.Unlock()
 	}
 	s.mu.Lock()
 	if s.Agent == "cursor" && in.Cursor != nil {
@@ -991,6 +1003,15 @@ func (s *Session) onPostTool(in HookInput, failure bool) json.RawMessage {
 	} else {
 		started = ev.TS // set when the pre-tool hook saw the call
 	}
+	if ev.ResultObservation != nil && in.ResultObservation != nil {
+		late := ev.ResultObservation.Source == "transcript_missing" && in.ResultObservation.Source != "transcript_missing"
+		s.mu.Unlock()
+		if late {
+			s.enqueueJob(&job{ev: ev, agyResult: &in, agyFailed: failure, done: make(chan []detect.Signal, 1)}, postWait)
+		}
+		return nil
+	}
+	ev.ResultObservation = in.ResultObservation
 	delete(s.shell, ev.CallID)
 	delete(s.awaiting, ev.CallID)
 	s.lastResultAt = time.Now()
@@ -1002,7 +1023,9 @@ func (s *Session) onPostTool(in HookInput, failure bool) json.RawMessage {
 	if failure && errText == "" {
 		errText = "Error"
 	}
-	s.parser.HookToolResult(ev.CallID, resp, failure, errText)
+	if in.ResultObservation == nil || in.ResultObservation.Source != "transcript_missing" {
+		s.parser.HookToolResult(ev.CallID, resp, failure, errText)
+	}
 	if s.Agent == "codex" {
 		codex.ApplyResponse(ev, resp)
 	}
@@ -1035,8 +1058,8 @@ func (s *Session) onPostTool(in HookInput, failure bool) json.RawMessage {
 	if !s.caps.ExitInHook {
 		s.codexExit(ev)
 	}
-	if ev.Category == event.CatProduce && !failure {
-		s.trackAfter(ev.CallID, ev.Paths)
+	if !s.isolated && ev.Category == event.CatProduce && !failure {
+		s.trackAfter(ev.CallID, ev.Paths, ev.Seq)
 	}
 	ev.TS = time.Now()
 	if ev.Reliability != nil {
@@ -1062,7 +1085,7 @@ func (s *Session) onPostTool(in HookInput, failure bool) json.RawMessage {
 	}
 	s.enqueue(ev, postWait)
 	out := map[string]any{}
-	if contractWrite {
+	if !s.isolated && contractWrite {
 		if o := s.onContractWritten(); o != nil {
 			return o
 		}

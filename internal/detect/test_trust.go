@@ -98,7 +98,7 @@ func (tt *testTrust) noteFeatureLines(pf event.PatchFile) {
 // A function whose header line was added counts through State.changed.
 func (e *Engine) pyFuncChanged(rel, name string) bool {
 	added := e.trust().featureAdded[rel]
-	if len(added) == 0 || e.Root == "" {
+	if e.DisableWorkspaceReads || len(added) == 0 || e.Root == "" {
 		return false
 	}
 	b, err := os.ReadFile(filepath.Join(e.Root, filepath.FromSlash(rel)))
@@ -326,7 +326,7 @@ func (e *Engine) noteFailure(ev *event.Event) {
 			tt.failFiles[filepath.ToSlash(f[:i])] = true
 		}
 	}
-	if len(names) == 0 || e.Root == "" || ev.Cmd == "" {
+	if e.DisableWorkspaceReads || len(names) == 0 || e.Root == "" || ev.Cmd == "" {
 		return
 	}
 	sel := testsel.Resolve(e.Root, ev.Cmd)

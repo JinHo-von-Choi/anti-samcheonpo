@@ -177,7 +177,7 @@ func (e *Engine) semanticPingPong() *Signal {
 // readWorkFile loads a workspace-relative file, refusing absolute paths,
 // traversal outside the root and files above semCodeCap.
 func (e *Engine) readWorkFile(p string) (string, bool) {
-	if e.Root == "" || p == "" || strings.Contains(p, "\x00") || filepath.IsAbs(p) {
+	if e.DisableWorkspaceReads || e.Root == "" || p == "" || strings.Contains(p, "\x00") || filepath.IsAbs(p) {
 		return "", false
 	}
 	full := filepath.Clean(filepath.Join(e.Root, filepath.FromSlash(p)))

@@ -8,6 +8,9 @@ pub const NO_SPAWN_ENV: &str = "SAMCHEONPO_NO_SPAWN";
 /// True when the operator asked the hook not to start a daemon.
 pub fn no_spawn() -> bool {
     std::env::var(NO_SPAWN_ENV).unwrap_or_default() == "1"
+        || !std::env::var("SAMCHEONPO_HOOK_SOCKET")
+            .unwrap_or_default()
+            .is_empty()
 }
 
 /// The daemon executable that belongs to this hook.

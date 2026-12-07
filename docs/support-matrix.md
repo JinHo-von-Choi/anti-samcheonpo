@@ -29,7 +29,7 @@ Claude Code는 상태줄과 `/samcheonpo:summary` 등의 슬래시 명령을 제
 
 ### Antigravity CLI
 
-연결할 때는 `--agent agy`를 지정합니다. 도구 결과는 대화 기록에서 수집하며, 백그라운드 명령은 최종 결과가 도착할 때 반영합니다. 중단한 대화는 같은 세션으로 재개할 수 있습니다.
+연결할 때는 `--agent agy`를 지정합니다. 도구 결과는 대화 기록에서 수집하며, 백그라운드 명령은 최종 결과가 도착할 때 반영합니다. 마지막 관측에서 결과가 없으면 미확인으로 기록하고 같은 호출의 결과가 뒤늦게 도착하면 관측을 갱신합니다. 안내를 전송한 경로와 호스트가 수신했다는 증거는 별개입니다.
 
 ### Cursor CLI
 
@@ -81,3 +81,4 @@ Windows의 검사 명령은 Git for Windows의 `bash`로 실행합니다. `samch
 - [예산과 장시간 작업](reference.md#장시간-세션)
 - [파일 되돌리기](reference.md#되돌리기)
 - [개발·평가 도구](development.md)
+- [Linux 승인 계정 분리와 오프라인 배포](enterprise-deployment.md)

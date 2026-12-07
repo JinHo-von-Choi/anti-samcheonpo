@@ -29,7 +29,7 @@ Linux x86-64 example:
 
 ```sh
 sha256sum --ignore-missing -c SHA256SUMS
-tar -xzf samcheonpo_0.15.0_linux_amd64.tar.gz
+tar -xzf samcheonpo_0.16.0_linux_amd64.tar.gz
 mkdir -p ~/.local/bin
 cp samcheonpo samcheonpo-hook ~/.local/bin/
 export PATH="$HOME/.local/bin:$PATH"
@@ -41,8 +41,8 @@ Keep both executables in the **same directory** and add it to your shell's persi
 To install from source, use Go 1.27 or later and install both commands:
 
 ```sh
-go install github.com/JinHo-von-Choi/anti-samcheonpo/cmd/samcheonpo@v0.15.0
-go install github.com/JinHo-von-Choi/anti-samcheonpo/cmd/samcheonpo-hook@v0.15.0
+go install github.com/JinHo-von-Choi/anti-samcheonpo/cmd/samcheonpo@v0.16.0
+go install github.com/JinHo-von-Choi/anti-samcheonpo/cmd/samcheonpo-hook@v0.16.0
 ```
 
 ## Start using it
@@ -76,6 +76,8 @@ Antigravity CLI (`agy`), MiniMax Code, GitHub Copilot and other agents are also 
 | Send the suggested next step to the agent | `samcheonpo cmd steer` |
 
 Claude Code also supports slash commands such as `/samcheonpo:summary` and `/samcheonpo:keep normal`. Codex uses the terminal commands above.
+
+On Linux, run the agent under a separate account to keep approval commands under the administrator account. [Separate approval channel](docs/enterprise-deployment.md)
 
 ## When does it block work?
 

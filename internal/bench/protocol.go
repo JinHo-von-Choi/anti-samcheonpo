@@ -127,6 +127,13 @@ func ValidateRows(rows []TrialResult) error {
 		if r.MonitorKRW != nil && *r.MonitorKRW < 0 {
 			return fmt.Errorf("row %d: negative monitoring cost", i+1)
 		}
+		if a := r.HookAudit; a != nil {
+			digest, err := hex.DecodeString(a.ProfileSHA256)
+			if err != nil || len(digest) != sha256.Size || a.Method != hookAuditMethod ||
+				(a.ExecCalls == nil) != (a.Problem != "") || a.ExecCalls != nil && *a.ExecCalls < 0 {
+				return fmt.Errorf("row %d: invalid hook audit evidence", i+1)
+			}
+		}
 		key := fmt.Sprintf("%q/%q/%q/%d", r.RunID, r.Arm, r.Task, r.Trial)
 		if seen[key] {
 			return fmt.Errorf("duplicate trial: %s", key)

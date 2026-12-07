@@ -7,9 +7,83 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/event"
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/fp"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/testutil/fsx"
 )
+
+func TestShellChangesAreOnlyCandidates(t *testing.T) {
+	s := rollbackSession(t)
+	path := filepath.Join(s.Root, "notes.txt")
+	if err := os.WriteFile(path, []byte("before"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ev := &event.Event{Tool: event.ToolShell, Cmd: "echo after > notes.txt", ShellWrites: []string{"notes.txt"}}
+	ev.ExecFP, _ = fp.ExecFP(ev.Cmd, "")
+	s.snapshotShellCandidates(ev, time.Time{})
+	if err := os.WriteFile(path, []byte("user or agent"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ev.ExitCode = intPtr(1)
+	changed, reason := s.shellCandidateChanges(ev.ShellBefore, ev.ShellChangeReason, shellResultKnown(ev))
+	if len(changed) != 1 || changed[0] != "notes.txt" || reason != "" {
+		t.Fatalf("changed=%v reason=%s", changed, reason)
+	}
+	if changed, _ := s.shellCandidateChanges(ev.ShellBefore, ev.ShellChangeReason, false); len(changed) != 0 {
+		t.Fatalf("failed or background command became evidence: %v", changed)
+	}
+	if todo, _, _ := s.rollbackPlan(); len(todo) != 0 {
+		t.Fatalf("shell change became an automatic restore: %+v", todo)
+	}
+}
+
+func TestRollbackKeepsUserPermissionChanges(t *testing.T) {
+	s := rollbackSession(t)
+	write(t, s, "permission", "run.txt", "content")
+	path := filepath.Join(s.Root, "run.txt")
+	if err := os.Chmod(path, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.Stat(path); err != nil || got.Mode().Perm() == 0o644 {
+		t.Skip("filesystem does not preserve POSIX mode changes")
+	}
+	if todo, skipped, _ := s.rollbackPlan(); len(todo) != 0 || len(skipped) != 1 {
+		t.Fatalf("a user permission change must be preserved: todo=%v skipped=%v", todo, skipped)
+	}
+}
+
+func TestRollbackSkipsObservedShellChangeEvenWhenBytesMatch(t *testing.T) {
+	s := rollbackSession(t)
+	write(t, s, "owned", "again.txt", "agent")
+	// A later shell command changed the file, then other work returned the
+	// bytes to the dedicated tool's exact result.
+	s.noteShellChanges(&event.Event{Seq: 2, ShellChangeCandidates: []string{"again.txt"}})
+	todo, skipped, _ := s.rollbackPlan()
+	if len(todo) != 0 || len(skipped) != 1 || skipped[0].Path != "again.txt" {
+		t.Fatalf("shell change restored as owned: todo=%v skipped=%v", todo, skipped)
+	}
+}
+
+func TestRollbackInstallDoesNotClobberOccupiedPath(t *testing.T) {
+	s := rollbackSession(t)
+	path := filepath.Join(s.Root, "race.txt")
+	if err := os.WriteFile(path, []byte("user's new file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(s.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := writeInRoot(root, "race.txt", []byte("previous"), 0o600); err == nil {
+		t.Fatal("destination was overwritten")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "user's new file" {
+		t.Fatalf("concurrent file lost: %q %v", got, err)
+	}
+}
 
 func rollbackSession(t *testing.T) *Session {
 	t.Helper()
@@ -30,7 +104,7 @@ func write(t *testing.T, s *Session, call, rel, content string) {
 	if err := os.WriteFile(abs, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s.trackAfter(call, []string{rel})
+	s.trackAfter(call, []string{rel}, 1)
 }
 
 func strconvQuote(s string) string { b, _ := json.Marshal(s); return string(b) }
@@ -76,7 +150,7 @@ func TestRollbackSkipsMixedEditsAndListsUntracked(t *testing.T) {
 	in := HookInput{ToolName: "Write", ToolInput: json.RawMessage(`{"content":"planned\n"}`)}
 	s.trackBefore(in, "w3", []string{"b.txt"})
 	_ = os.WriteFile(filepath.Join(s.Root, "b.txt"), []byte("something else\n"), 0o644)
-	s.trackAfter("w3", []string{"b.txt"})
+	s.trackAfter("w3", []string{"b.txt"}, 3)
 	// a file too large to keep
 	big := strings.Repeat("x", maxTrackedFile+1)
 	_ = os.WriteFile(filepath.Join(s.Root, "big.txt"), []byte(big), 0o644)
@@ -108,5 +182,17 @@ func TestRollbackRefusesHardLinksAndKeepsBackup(t *testing.T) {
 	out := applyPlan(t, s2)
 	if got, _ := os.ReadFile(filepath.Join(s2.Root, "d.txt")); string(got) != "before\n" || !strings.Contains(out, "백업했다") {
 		t.Fatalf("restore with backup: %q\n%s", got, out)
+	}
+	journals, err := filepath.Glob(filepath.Join(os.Getenv("SAMCHEONPO_HOME"), "backup", "rollback", s2.ID, "*", "journal.jsonl"))
+	if err != nil || len(journals) != 1 {
+		t.Fatalf("missing rollback journal: %v %v", journals, err)
+	}
+	content, err := os.ReadFile(journals[0])
+	if err != nil || !strings.Contains(string(content), `"state":"prepared"`) || !strings.Contains(string(content), `"state":"applied"`) {
+		t.Fatalf("journal data: %s %v", content, err)
+	}
+	backup, err := os.ReadFile(filepath.Join(filepath.Dir(journals[0]), "files", "d.txt"))
+	if err != nil || string(backup) != "after\n" {
+		t.Fatalf("preimage: %q %v", backup, err)
 	}
 }

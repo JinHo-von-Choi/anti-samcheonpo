@@ -1568,6 +1568,22 @@ denied:
 	if failed < 2 {
 		t.Fatalf("exit codes come from the transcript: %d failed shell events", failed)
 	}
+	traces, err := db.InterventionTraces("agy-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	printedAdvice := false
+	for _, trace := range traces {
+		if !trace.Blocked && trace.Channel == "agent" && trace.DeliveredAt != "" {
+			if trace.HostReceived != "unknown" {
+				t.Fatalf("transport receipt turned into host receipt: %+v", trace)
+			}
+			printedAdvice = true
+		}
+	}
+	if !printedAdvice {
+		t.Fatal("queued advice reached injectSteps without a transport receipt")
+	}
 	var in, cache, out int64
 	_ = db.QueryRow(`SELECT COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_cache_read),0), COALESCE(SUM(tokens_out),0) FROM event WHERE session_id='agy-1'`).Scan(&in, &cache, &out)
 	if in == 0 || in%600 != 0 || cache != in/600*400 || out != in/600*50 {

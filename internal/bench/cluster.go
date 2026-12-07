@@ -57,6 +57,9 @@ func compareClusters(rows []TrialResult, base, arm string, comparisons int) Clus
 			return c
 		}
 		condition := r.Agent + "/" + r.AgentVersion + "/" + r.Model + "/" + r.ObservedModel + "/" + r.PriceVersion + "/" + r.EvaluatorVersion + "/" + r.Conditions.commonFingerprint()
+		if r.HookAudit != nil {
+			condition += "/" + r.HookAudit.Method + "/" + r.HookAudit.ProfileSHA256
+		}
 		if r.Contamination != nil && r.Contamination.Verdict != ContaminationClean {
 			c.Reason = "채점 근거 오염이 있는 시행"
 			return c
@@ -90,7 +93,7 @@ func compareClusters(rows []TrialResult, base, arm string, comparisons int) Clus
 		by[key][r.Arm] = r
 	}
 	if conditions[base] != conditions[arm] {
-		c.Reason = "기준군과 후보군의 에이전트/모델이 달라 감시 정책 효과를 분리할 수 없음"
+		c.Reason = "기준군과 후보군의 에이전트·모델·계측 조건이 일치하지 않음"
 		return c
 	}
 	tasks := map[string][]pairedTrial{}
@@ -152,10 +155,11 @@ func compareClusters(rows []TrialResult, base, arm string, comparisons int) Clus
 	costKnown, usageKnown := true, true
 	for _, block := range by {
 		for _, r := range block {
-			if !r.CostKnown || r.TimedOut || r.MonitorObservationError != "" || r.MonitorKRW == nil || *r.MonitorKRW < 0 {
+			nativeHookUnknown := r.NativeHookDisableRequested && !r.nativeHookAbsenceConfirmed()
+			if !r.CostKnown || r.TimedOut || nativeHookUnknown || r.MonitorObservationError != "" || r.MonitorKRW == nil || *r.MonitorKRW < 0 {
 				costKnown = false
 			}
-			if !r.UsageKnown || r.TimedOut || r.MonitorObservationError != "" || r.MonitorUsage == nil {
+			if !r.UsageKnown || r.TimedOut || nativeHookUnknown || r.MonitorObservationError != "" || r.MonitorUsage == nil {
 				usageKnown = false
 			}
 		}

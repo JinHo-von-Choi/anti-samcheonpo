@@ -16,7 +16,7 @@
 | Intel Mac / Apple Silicon | `darwin_amd64.tar.gz` / `darwin_arm64.tar.gz` |
 | Windows x64 / ARM64 | `windows_amd64.tar.gz` / `windows_arm64.tar.gz` |
 
-`SHA256SUMS`도 같은 폴더에 받으세요. Linux는 `sha256sum --ignore-missing -c SHA256SUMS`, macOS는 `shasum -a 256 -c SHA256SUMS --ignore-missing`으로 다운로드를 확인합니다. Windows PowerShell에서는 `Get-FileHash .\samcheonpo_0.15.0_windows_amd64.tar.gz -Algorithm SHA256`의 값을 `SHA256SUMS`의 해당 줄과 대조합니다.
+`SHA256SUMS`도 같은 폴더에 받으세요. Linux는 `sha256sum --ignore-missing -c SHA256SUMS`, macOS는 `shasum -a 256 -c SHA256SUMS --ignore-missing`으로 다운로드를 확인합니다. Windows PowerShell에서는 `Get-FileHash .\samcheonpo_0.16.0_windows_amd64.tar.gz -Algorithm SHA256`의 값을 `SHA256SUMS`의 해당 줄과 대조합니다.
 
 압축을 풀고 `samcheonpo`와 `samcheonpo-hook`을 PATH에 등록한 **같은 폴더**에 둡니다. Windows에서는 두 `.exe`를 함께 두고, 검사 명령용 Git for Windows도 설치합니다.
 
@@ -33,8 +33,8 @@ samcheonpo doctor
 Go 1.27 이상이 필요합니다. Go 실행 파일 설치 경로도 PATH에 있어야 합니다.
 
 ```sh
-go install github.com/JinHo-von-Choi/anti-samcheonpo/cmd/samcheonpo@v0.15.0
-go install github.com/JinHo-von-Choi/anti-samcheonpo/cmd/samcheonpo-hook@v0.15.0
+go install github.com/JinHo-von-Choi/anti-samcheonpo/cmd/samcheonpo@v0.16.0
+go install github.com/JinHo-von-Choi/anti-samcheonpo/cmd/samcheonpo-hook@v0.16.0
 ```
 
 ### 기존 버전에서 업그레이드
@@ -82,7 +82,7 @@ samcheonpo install --agent agy
 samcheonpo doctor --agent agy
 ```
 
-새 agy 세션에서 작업을 시작하세요. 실행 전 차단과 다음 모델 호출의 안내, 종료 검사가 적용됩니다. 백그라운드 명령은 최종 결과가 도착할 때 반영합니다.
+새 agy 세션에서 작업을 시작하세요. 실행 전 차단과 다음 모델 호출의 안내, 종료 검사가 적용됩니다. 도구 결과는 대화 기록에서 읽습니다. 늦게 도착한 결과는 원래 호출에 반영합니다.
 
 Python에서 에이전트를 구성한다면 [Deep Agents 연결 안내](../plugins/deepagents/README.md)를 참고하세요.
 

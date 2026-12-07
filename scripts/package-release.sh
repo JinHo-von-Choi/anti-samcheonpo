@@ -54,6 +54,19 @@ fi
 test "$("$release_stage/samcheonpo-hook$release_exe" --version)" = "$release_version"
 test "$("$release_stage/samcheonpo$release_exe" --version)" = "samcheonpo version $release_version"
 SAMCHEONPO_SMOKE_BIN="$release_stage/samcheonpo$release_exe" go test ./internal/install -run '^TestCleanEnvironmentBinarySmoke$' -count=1
+mkdir "$release_stage/dependencies"
+(
+  cd "$release_stage"
+  go version -m "samcheonpo$release_exe" > dependencies/samcheonpo.go.txt
+)
+if [ "$hook_impl" = "rust" ]; then
+  cp Cargo.lock "$release_stage/dependencies/Cargo.lock"
+else
+  (
+    cd "$release_stage"
+    go version -m "samcheonpo-hook$release_exe" > dependencies/samcheonpo-hook.go.txt
+  )
+fi
 cp LICENSE README.md README.en.md docs/getting-started.md docs/support-matrix.md "$release_stage/"
 cp CHANGELOG.md "$release_stage/"
 # Include the SDK integration and preserve documented relative links. Only
@@ -82,7 +95,7 @@ release_name="samcheonpo_${release_version}_${release_os}_${release_arch}.tar.gz
 # relative paths only: GNU tar reads "C:/..." as host:path
 (
   cd "$release_output"
-  tar -czf "$release_name" -C package "samcheonpo$release_exe" "samcheonpo-hook$release_exe" LICENSE README.md README.en.md CHANGELOG.md getting-started.md support-matrix.md docs plugins BUILD.txt
+  tar -czf "$release_name" -C package "samcheonpo$release_exe" "samcheonpo-hook$release_exe" LICENSE README.md README.en.md CHANGELOG.md getting-started.md support-matrix.md docs plugins BUILD.txt dependencies
 )
 (
   cd "$release_output"

@@ -3,11 +3,15 @@ package live
 import (
 	"bufio"
 	"encoding/json"
+	"io"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
+
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/event"
 )
 
 // Antigravity CLI (agy) hooks: named hook groups in ~/.gemini/config/hooks.json,
@@ -33,7 +37,7 @@ type agyPayload struct {
 	FullyIdle         *bool  `json:"fullyIdle"`
 }
 
-func agyIn(event string, raw json.RawMessage) ([]string, []HookInput, error) {
+func agyIn(name string, raw json.RawMessage) ([]string, []HookInput, error) {
 	var a agyPayload
 	if err := json.Unmarshal(raw, &a); err != nil {
 		return nil, nil, err
@@ -47,8 +51,11 @@ func agyIn(event string, raw json.RawMessage) ([]string, []HookInput, error) {
 		step = *a.StepIdx
 	}
 	id := "agy-" + a.ConversationID + "-" + strconv.Itoa(step)
-	switch event {
+	switch name {
 	case "SessionStart":
+		agyHeld.Lock()
+		delete(agyHeld.m, a.ConversationID)
+		agyHeld.Unlock()
 		base.Model = a.ModelName
 		return []string{"SessionStart"}, []HookInput{base}, nil
 	case "PreInvocation":
@@ -72,21 +79,24 @@ func agyIn(event string, raw json.RawMessage) ([]string, []HookInput, error) {
 		b.ToolName, b.ToolUseID, b.ToolInput = agyTool(a.ToolCall.Name), id, agyInput(a.ToolCall.Name, a.ToolCall.Args)
 		if a.Error != "" {
 			b.Error = a.Error
+			b.ResultObservation = &event.ResultObservation{Source: "inline_hook_error"}
 			evs, ins := agyFlush(a.ConversationID, false)
 			return append(evs, "PostToolUseFailure"), append(ins, b), nil
 		}
-		if b.ToolName != "Bash" {
-			// agy 1.4 states no result in the hook; a read or an edit result is
-			// in the transcript when the step is already written
-			if out, _, _ := agyStepResult(a.TranscriptPath, step); out != "" {
-				b.ToolResponse, _ = json.Marshal(map[string]string{"stdout": out})
-				evs, ins := agyFlush(a.ConversationID, false)
-				return append(evs, "PostToolUse"), append(ins, b), nil
-			}
-		}
 		// the result is written after this hook returns: it is read at the
 		// next event
-		agyHold(a.ConversationID, agyPost{in: b, transcript: a.TranscriptPath, step: step})
+		if step < 0 {
+			b.ResultObservation = &event.ResultObservation{Source: "transcript_missing"}
+			return []string{"PostToolUse"}, []HookInput{b}, nil
+		}
+		if !agyHold(a.ConversationID, agyPost{in: b, transcript: a.TranscriptPath, step: step, at: time.Now()}) {
+			b.ResultObservation = &event.ResultObservation{Source: "transcript_missing"}
+			return []string{"PostToolUse"}, []HookInput{b}, nil
+		}
+		if b.ToolName != "Bash" {
+			evs, ins := agyFlush(a.ConversationID, false)
+			return evs, ins, nil
+		}
 		return nil, nil, nil
 	case "Stop":
 		// A Stop while background work is active is not a completion checkpoint.
@@ -106,17 +116,79 @@ type agyPost struct {
 	in         HookInput
 	transcript string
 	step       int
+	at         time.Time
+	reported   bool
+	complete   bool
+	scanned    bool
+}
+
+type agyConversation struct {
+	mu      sync.Mutex
+	users   int // protected by agyHeld
+	pending []agyPost
+	cursors map[string]*agyTranscriptCursor
 }
 
 var agyHeld = struct {
 	sync.Mutex
-	m map[string][]agyPost
-}{m: map[string][]agyPost{}}
+	m map[string]*agyConversation
+}{m: map[string]*agyConversation{}}
 
-func agyHold(conv string, p agyPost) {
+const agyResultTTL = 15 * time.Minute
+
+func agyHold(conv string, p agyPost) bool {
 	agyHeld.Lock()
-	defer agyHeld.Unlock()
-	agyHeld.m[conv] = append(agyHeld.m[conv], p)
+	c := agyHeld.m[conv]
+	if c == nil && len(agyHeld.m) >= 512 {
+		for id, candidate := range agyHeld.m {
+			if candidate.users != 0 {
+				continue
+			}
+			expired := true
+			for _, post := range candidate.pending {
+				if !post.reported || p.at.Sub(post.at) <= agyResultTTL {
+					expired = false
+					break
+				}
+			}
+			if expired {
+				delete(agyHeld.m, id)
+			}
+		}
+		if len(agyHeld.m) >= 512 {
+			agyHeld.Unlock()
+			return false
+		}
+	}
+	if c == nil {
+		c = &agyConversation{cursors: map[string]*agyTranscriptCursor{}}
+		agyHeld.m[conv] = c
+	}
+	c.users++
+	agyHeld.Unlock()
+	c.mu.Lock()
+	defer agyRelease(c)
+	held := c.pending
+	for _, item := range held {
+		if item.step == p.step && (!item.reported || p.at.Sub(item.at) <= agyResultTTL) {
+			return true
+		}
+	}
+	if len(held) == 64 {
+		if !held[0].reported {
+			return false
+		}
+		held = append(held[:0], held[1:]...)
+	}
+	c.pending = append(held, p)
+	return true
+}
+
+func agyRelease(c *agyConversation) {
+	c.mu.Unlock()
+	agyHeld.Lock()
+	c.users--
+	agyHeld.Unlock()
 }
 
 // agyFlush releases held shell results whose transcript line exists, in
@@ -124,31 +196,98 @@ func agyHold(conv string, p agyPost) {
 // writing the results) the rest are released with an unknown exit code.
 func agyFlush(conv string, final bool) ([]string, []HookInput) {
 	agyHeld.Lock()
-	defer agyHeld.Unlock()
+	c := agyHeld.m[conv]
+	if c == nil {
+		agyHeld.Unlock()
+		return nil, nil
+	}
+	c.users++
+	agyHeld.Unlock()
+	c.mu.Lock()
+	defer agyRelease(c)
 	var evs []string
 	var ins []HookInput
-	held := agyHeld.m[conv]
-	for len(held) > 0 {
-		p := held[0]
-		out, code, known := agyStepResult(p.transcript, p.step)
-		if !known && !final {
-			break
+	held := c.pending
+	pending := held[:0]
+	now := time.Now()
+	stepsByPath := map[string]map[int]bool{}
+	for _, p := range held {
+		if p.complete || p.transcript == "" {
+			continue
+		}
+		cursor := c.cursors[p.transcript]
+		if cursor == nil || !p.scanned && cursor.offset > 0 && p.step <= cursor.maxStep {
+			c.cursors[p.transcript] = &agyTranscriptCursor{}
+		}
+		steps := stepsByPath[p.transcript]
+		if steps == nil {
+			steps = map[int]bool{}
+			stepsByPath[p.transcript] = steps
+		}
+		steps[p.step] = p.in.ToolName == "Bash"
+	}
+	results := make(map[string]map[int]agyResult, len(stepsByPath))
+	for path, steps := range stepsByPath {
+		results[path] = c.cursors[path].scan(path, steps)
+	}
+	for _, p := range held {
+		expired := now.Sub(p.at) > agyResultTTL
+		if p.complete {
+			if !expired {
+				pending = append(pending, p)
+			}
+			continue
+		}
+		p.scanned = true
+		r := results[p.transcript][p.step]
+		observed := r.exited || p.in.ToolName != "Bash" && r.output != ""
+		cursor := c.cursors[p.transcript]
+		retain := !expired || cursor != nil && cursor.more
+		if !observed && ((!final && !expired) || p.reported) {
+			if retain {
+				pending = append(pending, p)
+			}
+			continue
 		}
 		b := p.in
-		b.ToolResponse, _ = json.Marshal(map[string]string{"stdout": out})
-		if known && code != 0 {
-			b.Error = "Exit code " + strconv.Itoa(code) + "\n" + out
+		source := "transcript_missing"
+		if observed {
+			source = "transcript"
+		}
+		b.ResultObservation = &event.ResultObservation{Source: source, DelayMS: now.Sub(p.at).Milliseconds()}
+		b.ToolResponse, _ = json.Marshal(map[string]string{"stdout": r.output})
+		if r.exited && r.exitCode != 0 {
+			b.Error = "Exit code " + strconv.Itoa(r.exitCode) + "\n" + r.output
 			evs = append(evs, "PostToolUseFailure")
 		} else {
 			evs = append(evs, "PostToolUse")
 		}
 		ins = append(ins, b)
-		held = held[1:]
+		p.reported, p.complete = true, observed
+		if retain || observed {
+			if expired {
+				p.at = now
+			}
+			pending = append(pending, p)
+		}
 	}
-	if len(held) == 0 {
-		delete(agyHeld.m, conv)
-	} else {
-		agyHeld.m[conv] = held
+	clear(held[len(pending):])
+	c.pending = pending
+	// Keep a cursor while any retained result belongs to its transcript.
+	activePaths := map[string]bool{}
+	for _, p := range pending {
+		activePaths[p.transcript] = true
+	}
+	for path := range c.cursors {
+		if !activePaths[path] {
+			delete(c.cursors, path)
+		}
+	}
+	agyHeld.Lock()
+	current := agyHeld.m[conv] == c
+	agyHeld.Unlock()
+	if !current {
+		return nil, nil
 	}
 	return evs, ins
 }
@@ -200,29 +339,100 @@ func agyStepResult(path string, step int) (out string, code int, known bool) {
 	if path == "" || step < 0 {
 		return "", 0, false
 	}
+	r := agyStepResults(path, map[int]bool{step: true})[step]
+	return r.output, r.exitCode, r.exited
+}
+
+type agyResult struct {
+	output   string
+	exitCode int
+	exited   bool
+}
+
+func agyStepResults(path string, steps map[int]bool) map[int]agyResult {
+	var cursor agyTranscriptCursor
+	return cursor.scan(path, steps)
+}
+
+type agyTranscriptCursor struct {
+	info    os.FileInfo
+	offset  int64
+	maxStep int
+	more    bool
+}
+
+func (c *agyTranscriptCursor) scan(path string, steps map[int]bool) map[int]agyResult {
+	c.more = false
+	if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
+		return nil
+	}
 	f, err := os.Open(path)
 	if err != nil {
-		return "", 0, false
+		return nil
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 16<<20)
-	for sc.Scan() {
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	if c.info == nil || !os.SameFile(c.info, info) || c.offset > info.Size() ||
+		info.Size() == c.info.Size() && !info.ModTime().Equal(c.info.ModTime()) {
+		c.offset, c.maxStep = 0, 0
+	}
+	c.info = info
+	if _, err := f.Seek(c.offset, io.SeekStart); err != nil {
+		return nil
+	}
+	reader := bufio.NewReaderSize(f, 64<<10)
+	results := make(map[int]agyResult, len(steps))
+	remaining := len(steps)
+	start := c.offset
+	for c.offset-start < 8<<20 {
+		line, err := readSocketLine(reader, 16<<20)
+		if err != nil && (err != io.EOF || !json.Valid(line)) {
+			break // retain any unterminated tail for the next append
+		}
+		if err == nil {
+			c.offset += int64(len(line))
+		}
 		var l struct {
 			Step    json.Number `json:"step_index"` // a string in agy 1.3
 			Content string      `json:"content"`
 		}
-		if json.Unmarshal(sc.Bytes(), &l) != nil || l.Step.String() != strconv.Itoa(step) {
+		if json.Unmarshal(line, &l) != nil {
 			continue
 		}
-		if m := agyExitRe.FindStringSubmatch(l.Content); m != nil {
-			code, _ = strconv.Atoi(m[1])
-			out = agyLabelRe.ReplaceAllString(strings.ReplaceAll(m[2], "\r", ""), "")
-			return strings.TrimSpace(out), code, true
+		step, stepErr := strconv.Atoi(l.Step.String())
+		if stepErr == nil {
+			c.maxStep = max(c.maxStep, step)
 		}
-		return strings.TrimSpace(l.Content), 0, false
+		requiresExit, wanted := steps[step]
+		if stepErr != nil || !wanted {
+			continue
+		}
+		prev, exists := results[step]
+		if exists && (prev.exited || !requiresExit) {
+			continue
+		}
+		r := agyResult{output: strings.TrimSpace(l.Content)}
+		if m := agyExitRe.FindStringSubmatch(l.Content); m != nil {
+			if code, err := strconv.Atoi(m[1]); err == nil {
+				r.exitCode, r.exited = code, true
+				r.output = strings.TrimSpace(agyLabelRe.ReplaceAllString(strings.ReplaceAll(m[2], "\r", ""), ""))
+			}
+		}
+		if !exists || r.exited {
+			results[step] = r
+		}
+		if r.exited || !requiresExit {
+			remaining--
+		}
+		if remaining == 0 || err == io.EOF {
+			break
+		}
 	}
-	return "", 0, false
+	c.more = c.offset-start >= 8<<20 && c.offset < info.Size()
+	return results
 }
 
 // agyUsage turns the token counts of the transcript's model responses into

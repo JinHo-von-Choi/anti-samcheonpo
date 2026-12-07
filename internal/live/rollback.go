@@ -7,16 +7,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/lang"
+	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/config"
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/event"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/fp"
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/lang"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/procgroup"
 )
 
@@ -42,6 +46,13 @@ func (f fileState) hash() string {
 	return hex.EncodeToString(h[:])
 }
 
+func (f fileState) fingerprint() string {
+	if f.absent {
+		return "absent"
+	}
+	return fp.Hash(f.hash(), f.mode.String())
+}
+
 // rollbackState keeps what is needed to undo the agent's file writes back to
 // the last confirmed progress. It covers regular files changed through write
 // and edit tools whose result could be reproduced from the tool input; shell
@@ -52,6 +63,8 @@ type rollbackState struct {
 	snapshot    map[string]fileState // at the last confirmed progress
 	snapshotSeq int64
 	agentHash   map[string]string            // what the agent's last write left
+	agentSeq    map[string]int64             // last verified dedicated write
+	shellSeq    map[string]int64             // last observed shell change
 	untracked   map[string]string            // path -> why it cannot be restored
 	expect      map[string]map[string]string // call -> path -> hash the tool input implies
 	bytes       int64
@@ -61,6 +74,7 @@ func (r *rollbackState) init() {
 	if r.baseline == nil {
 		r.baseline, r.snapshot, r.agentHash, r.untracked = map[string]fileState{}, map[string]fileState{}, map[string]string{}, map[string]string{}
 		r.expect = map[string]map[string]string{}
+		r.agentSeq, r.shellSeq = map[string]int64{}, map[string]int64{}
 		r.snapshotSeq = -1
 	}
 }
@@ -105,11 +119,27 @@ func readState(root *os.Root, rel string) (fileState, error) {
 	if procgroup.HardLinked(filepath.Join(root.Name(), name), st) {
 		return fileState{}, fmt.Errorf("%s", lang.T("하드링크라 다른 위치도 바뀔 수 있어 다루지 않음"))
 	}
-	b, err := root.ReadFile(name)
+	f, err := procgroup.OpenFileForInspection(root, name)
 	if err != nil {
 		return fileState{}, err
 	}
-	return fileState{data: b, mode: st.Mode().Perm()}, nil
+	defer f.Close()
+	actual, err := f.Stat()
+	if err != nil {
+		return fileState{}, err
+	}
+	if !os.SameFile(st, actual) || !actual.Mode().IsRegular() ||
+		procgroup.HardLinked(filepath.Join(root.Name(), name), actual) {
+		return fileState{}, errors.New(lang.T("파일을 확인하는 동안 경로가 바뀜"))
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxTrackedFile+1))
+	if err != nil {
+		return fileState{}, err
+	}
+	if len(b) > maxTrackedFile {
+		return fileState{}, fmt.Errorf(lang.T("파일이 %dMB보다 큼"), maxTrackedFile>>20)
+	}
+	return fileState{data: b, mode: actual.Mode().Perm()}, nil
 }
 
 // keep stores a state within the session budget; called with s.mu held.
@@ -208,7 +238,7 @@ func (s *Session) trackBefore(in HookInput, call string, paths []string) {
 			if !s.keep(s.rb.baseline, rel, cur) {
 				continue
 			}
-		} else if h, ok := s.rb.agentHash[rel]; ok && h != cur.hash() {
+		} else if h, ok := s.rb.agentHash[rel]; ok && h != cur.fingerprint() {
 			s.rb.untracked[rel] = lang.T("AI가 쓴 뒤 다른 편집이 섞여 소유권을 확정할 수 없음")
 			continue
 		}
@@ -224,7 +254,7 @@ func (s *Session) trackBefore(in HookInput, call string, paths []string) {
 // trackAfter runs after a successful write tool call, with s.mu held. The
 // result counts as the agent's only when it equals what the tool input
 // implied; otherwise the file's ownership is unknown and it is not restored.
-func (s *Session) trackAfter(call string, paths []string) {
+func (s *Session) trackAfter(call string, paths []string, seq int64) {
 	s.rb.init()
 	expect := s.rb.expect[call]
 	delete(s.rb.expect, call)
@@ -246,7 +276,7 @@ func (s *Session) trackAfter(call string, paths []string) {
 			s.rb.untracked[rel] = err.Error()
 			continue
 		}
-		s.rb.agentHash[rel] = cur.hash()
+		s.rb.agentHash[rel] = cur.fingerprint()
 		if _, ok := s.rb.untracked[rel]; ok {
 			continue
 		}
@@ -256,7 +286,19 @@ func (s *Session) trackAfter(call string, paths []string) {
 			s.rb.untracked[rel] = lang.T("도구 입력으로 결과를 재현할 수 없어 소유권을 확정할 수 없음")
 		case want != cur.hash():
 			s.rb.untracked[rel] = lang.T("도구 결과와 실제 파일이 달라 소유권을 확정할 수 없음(동시 편집 가능)")
+		default:
+			s.rb.agentSeq[rel] = max(s.rb.agentSeq[rel], seq)
 		}
+	}
+}
+
+func (s *Session) noteShellChanges(ev *event.Event) {
+	if len(ev.ShellChangeCandidates) == 0 {
+		return
+	}
+	s.rb.init()
+	for _, path := range ev.ShellChangeCandidates {
+		s.rb.shellSeq[path] = max(s.rb.shellSeq[path], ev.Seq)
 	}
 }
 
@@ -264,6 +306,9 @@ func (s *Session) trackAfter(call string, paths []string) {
 // point a passing check confirmed (estimated progress from writes alone is
 // not a safe point to return to). Called with s.mu held.
 func (s *Session) snapshotProgress(seq int64, reason string) {
+	if s.isolated {
+		return
+	}
 	s.rb.init()
 	root, err := os.OpenRoot(s.Root)
 	if err != nil {
@@ -271,6 +316,9 @@ func (s *Session) snapshotProgress(seq int64, reason string) {
 	}
 	defer root.Close()
 	for rel := range s.rb.agentHash {
+		if s.rb.shellSeq[rel] > s.rb.agentSeq[rel] {
+			continue
+		}
 		f, err := readState(root, rel)
 		if err != nil {
 			s.rb.untracked[rel] = err.Error()
@@ -340,6 +388,10 @@ func (s *Session) planWith(paths []string, target targetFn, salt ...string) (tod
 			skipped = append(skipped, rollbackItem{Path: rel, Reason: why})
 			continue
 		}
+		if s.rb.shellSeq[rel] > s.rb.agentSeq[rel] {
+			skipped = append(skipped, rollbackItem{Path: rel, Reason: s.pick("마지막 편집 뒤 셸 변경이 관측되어 소유권 미확인", "shell change after the last verified edit left ownership uncertain")})
+			continue
+		}
 		target, ok, why := target(rel)
 		if !ok {
 			skipped = append(skipped, rollbackItem{Path: rel, Reason: why})
@@ -353,7 +405,8 @@ func (s *Session) planWith(paths []string, target targetFn, salt ...string) (tod
 		if cur.hash() == target.hash() && cur.absent == target.absent {
 			continue
 		}
-		if cur.hash() != s.rb.agentHash[rel] || (cur.absent && s.rb.agentHash[rel] != "") {
+		current := cur.fingerprint()
+		if current != s.rb.agentHash[rel] {
 			skipped = append(skipped, rollbackItem{Path: rel, Reason: lang.T("AI가 마지막으로 쓴 뒤 다른 곳에서 바뀌어 덮어쓰지 않음")})
 			continue
 		}
@@ -361,8 +414,8 @@ func (s *Session) planWith(paths []string, target targetFn, salt ...string) (tod
 		if target.absent {
 			action = "delete"
 		}
-		todo = append(todo, rollbackItem{Path: rel, Action: action, current: cur.hash(), target: target})
-		parts = append(parts, rel, action, cur.hash(), target.hash())
+		todo = append(todo, rollbackItem{Path: rel, Action: action, current: current, target: target})
+		parts = append(parts, rel, action, current, target.fingerprint())
 	}
 	if len(todo) > 0 {
 		id = fp.Hash(append(salt, parts...)...)[:8]
@@ -418,6 +471,22 @@ func (s *Session) runRollback(todo, skipped []rollbackItem, id, basis, command s
 		fmt.Fprintf(&b, lang.T("- %s: 대상 아님 (%s)\n"), it.Path, it.Reason)
 	}
 	b.WriteString(lang.T("셸 명령으로 바뀐 파일은 대상이 아니다.\n"))
+	candidates := map[string]bool{}
+	if s.eng != nil {
+		for _, ev := range s.eng.St.Events {
+			if ev.Seq <= basisSeq {
+				continue
+			}
+			for _, path := range ev.ShellChangeCandidates {
+				if s.rb.shellSeq[path] > s.rb.agentSeq[path] {
+					candidates[path] = true
+				}
+			}
+		}
+	}
+	for _, path := range slices.Sorted(maps.Keys(candidates)) {
+		fmt.Fprintf(&b, s.pick("- %s: 셸 변경 관측, 소유권 미확인\n", "- %s: shell change observed, owner unverified\n"), path)
+	}
 	if !apply || len(todo) == 0 {
 		if len(todo) > 0 {
 			fmt.Fprintf(&b, lang.T("미리보기다. 이대로 되돌리려면 /samcheonpo:%s apply %s 를 실행한다.\n"), command, id)
@@ -434,29 +503,78 @@ func (s *Session) runRollback(todo, skipped []rollbackItem, id, basis, command s
 		return "", err
 	}
 	defer root.Close()
-	backup := filepath.Join(config.Home(), "backup", "rollback", s.ID, time.Now().UTC().Format("20060102T150405Z"))
+	backupParent := filepath.Join(config.Home(), "backup", "rollback", s.ID)
+	if err := os.MkdirAll(backupParent, 0o700); err != nil {
+		return b.String(), err
+	}
+	backup, err := os.MkdirTemp(backupParent, time.Now().UTC().Format("20060102T150405Z")+"-")
+	if err != nil {
+		return b.String(), err
+	}
+	journal, err := os.OpenFile(filepath.Join(backup, "journal.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return b.String(), err
+	}
+	defer journal.Close()
+	save := json.NewEncoder(journal)
+	recovery := filepath.Join(".samcheonpo", "rollback-recovery", filepath.Base(backup))
+	if err := prepareRollbackRecovery(root, recovery); err != nil {
+		return b.String(), err
+	}
+	record := func(it rollbackItem, before fileState, preserved, state string) error {
+		entry := map[string]string{"path": it.Path, "action": it.Action, "state": state, "plan": id,
+			"before": it.current, "after": it.target.fingerprint(),
+			"before_mode": before.mode.String(), "after_mode": it.target.mode.String()}
+		if preserved != "" {
+			entry["recovery_path"] = filepath.ToSlash(preserved)
+		}
+		if err := save.Encode(entry); err != nil {
+			return err
+		}
+		return journal.Sync()
+	}
 	var done []rollbackItem
 	var failed []string
 	for _, it := range todo {
+		name := filepath.FromSlash(it.Path)
+		preserved := ""
 		cur, err := readState(root, it.Path)
-		if err != nil || cur.hash() != it.current {
+		if err != nil || cur.fingerprint() != it.current {
 			failed = append(failed, it.Path+lang.T(": 적용 직전에 내용이 바뀌어 건너뜀"))
 			continue
 		}
 		if !cur.absent {
-			dst := filepath.Join(backup, filepath.FromSlash(it.Path))
+			dst := filepath.Join(backup, "files", filepath.FromSlash(it.Path))
 			if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 				failed = append(failed, it.Path+lang.T(": 백업 실패: ")+err.Error())
 				continue
 			}
-			if err := os.WriteFile(dst, cur.data, 0o600); err != nil {
+			if err := saveRollbackBackup(dst, cur.data); err != nil {
 				failed = append(failed, it.Path+lang.T(": 백업 실패: ")+err.Error())
 				continue
 			}
+			preserved = filepath.Join(recovery, name)
+			if err := root.MkdirAll(filepath.Dir(preserved), 0o700); err != nil {
+				failed = append(failed, it.Path+": "+err.Error())
+				continue
+			}
 		}
-		if it.Action == "delete" {
-			err = root.Remove(filepath.FromSlash(it.Path))
-		} else {
+		if err := record(it, cur, preserved, "prepared"); err != nil {
+			failed = append(failed, it.Path+": "+err.Error())
+			break
+		}
+		if preserved != "" {
+			if err := checkRollbackPreimage(root, it.Path, it.current); err != nil {
+				failed = append(failed, it.Path+": "+err.Error())
+				continue
+			}
+			if err := root.Rename(name, preserved); err != nil {
+				failed = append(failed, it.Path+": "+err.Error())
+				continue
+			}
+			err = checkRollbackPreimage(root, filepath.ToSlash(preserved), it.current)
+		}
+		if err == nil && it.Action != "delete" {
 			mode := it.target.mode
 			if mode == 0 {
 				mode = cur.mode
@@ -464,11 +582,26 @@ func (s *Session) runRollback(todo, skipped []rollbackItem, id, basis, command s
 			err = writeInRoot(root, it.Path, it.target.data, mode)
 		}
 		if err != nil {
+			if preserved != "" {
+				// If another writer has already used the path, preserve
+				// both versions. A link never replaces that writer's file.
+				if restoreErr := root.Link(preserved, name); restoreErr == nil {
+					if cleanupErr := root.Remove(preserved); cleanupErr != nil {
+						err = errors.Join(err, cleanupErr)
+					}
+				} else {
+					err = fmt.Errorf("%w (original retained at %s: %v)", err, preserved, restoreErr)
+				}
+			}
 			failed = append(failed, it.Path+": "+err.Error())
 			continue
 		}
-		s.rb.agentHash[it.Path] = it.target.hash()
+		s.rb.agentHash[it.Path] = it.target.fingerprint()
 		done = append(done, it)
+		if err := record(it, cur, preserved, "applied"); err != nil {
+			failed = append(failed, it.Path+": "+err.Error())
+			break
+		}
 	}
 	if s.ws != nil {
 		s.ws.Invalidate()
@@ -490,7 +623,43 @@ func (s *Session) runRollback(todo, skipped []rollbackItem, id, basis, command s
 	return b.String(), nil
 }
 
-// writeInRoot replaces a project file atomically without leaving the root.
+// Check that this worktree can install or return a file without replacing an
+// existing destination before displacing any originals.
+func prepareRollbackRecovery(root *os.Root, dir string) error {
+	if err := root.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		return err
+	}
+	if err := root.Mkdir(dir, 0o700); err != nil {
+		return err
+	}
+	probe := filepath.Join(dir, ".link-probe")
+	f, err := root.OpenFile(probe, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return errors.Join(err, root.Remove(probe))
+	}
+	alias := probe + "-target"
+	if err := root.Link(probe, alias); err != nil {
+		return errors.Join(err, root.Remove(probe))
+	}
+	return errors.Join(root.Remove(alias), root.Remove(probe))
+}
+
+func saveRollbackBackup(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	return errors.Join(err, f.Close())
+}
+
+// writeInRoot installs a complete file only while its destination is vacant.
 func writeInRoot(root *os.Root, rel string, data []byte, mode os.FileMode) error {
 	name := filepath.FromSlash(rel)
 	if mode == 0 {
@@ -506,12 +675,28 @@ func writeInRoot(root *os.Root, rel string, data []byte, mode os.FileMode) error
 		return err
 	}
 	tmp := filepath.Join(filepath.Dir(name), ".samcheonpo-rollback-"+hex.EncodeToString(suffix[:]))
-	if err := root.WriteFile(tmp, data, mode); err != nil {
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
 		return err
 	}
-	if err := procgroup.RetryTransient(func() error { return root.Rename(tmp, name) }); err != nil {
-		_ = root.Remove(tmp)
+	defer root.Remove(tmp)
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Chmod(mode)
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
 		return err
+	}
+	return procgroup.RetryTransient(func() error { return root.Link(tmp, name) })
+}
+
+func checkRollbackPreimage(root *os.Root, rel, expected string) error {
+	current, err := readState(root, rel)
+	if err != nil {
+		return err
+	}
+	if current.fingerprint() != expected {
+		return errors.New(lang.T("적용 직전에 내용이나 권한이 바뀌어 건너뜀"))
 	}
 	return nil
 }

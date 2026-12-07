@@ -46,7 +46,8 @@ func encodeSnapshot(r *analyze.Result) ([]byte, error) {
 		snap.Events = append(snap.Events, &event.Event{
 			SessionID: ev.SessionID, Seq: ev.Seq, TS: ev.TS, Kind: ev.Kind,
 			Verification: ev.Verification, RequirementChanges: ev.RequirementChanges,
-			ResultObserved: ev.ResultObserved, ObservedStop: ev.ObservedStop, StopObservation: ev.StopObservation,
+			ResultObserved: ev.ResultObserved, ResultObservation: ev.ResultObservation, ObservedStop: ev.ObservedStop, StopObservation: ev.StopObservation,
+			ShellChangeCandidates: ev.ShellChangeCandidates, ShellChangeReason: ev.ShellChangeReason,
 			Execution: ev.Execution,
 			Tool:      ev.Tool, RawTool: ev.RawTool, CmdFP: ev.CmdFP, Paths: ev.Paths,
 			WriteHashes: ev.WriteHashes, WSBefore: ev.WSBefore, WSAfter: ev.WSAfter,

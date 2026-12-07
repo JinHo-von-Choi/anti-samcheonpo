@@ -145,8 +145,19 @@ func diagnose(agent, project, exe, db string, probe func(string) string, ping fu
 		add("hook_shape", "warning", lang.T("데몬이 받은 훅 형식이 달라 관찰 전용으로 낮춤: ")+reason+lang.T(". 에이전트 업데이트로 훅이 바뀐 것으로 보이며 삼천포 업데이트가 필요함"))
 	}
 	add("capabilities", "ok", capabilityText(caps))
+	exitPath, advicePath := adapter.EvidencePaths(agent, caps)
+	add("hook_evidence", "ok", fmt.Sprintf("result source: %s · advice path: %s", exitPath, advicePath))
 	if ping() {
 		add("daemon", "ok", lang.T("현재 홈의 데몬이 응답함"))
+		mode, _, _ := hookclient.Query("ControlStatus", struct{}{}, 200*time.Millisecond)
+		switch mode {
+		case "separate_linux_uid":
+			add("approval_boundary", "ok", "separate Linux UID and control socket")
+		case "local_user":
+			add("approval_boundary", "warning", "control requests share the daemon user's OS identity")
+		default:
+			add("approval_boundary", "warning", "approval isolation could not be verified")
+		}
 	} else {
 		add("daemon", "warning", lang.T("현재 홈의 데몬 응답 없음; 진단에서 기동하지 않았음"))
 	}
