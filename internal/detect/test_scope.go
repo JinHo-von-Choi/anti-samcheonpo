@@ -246,7 +246,10 @@ func (e *Engine) ForgetAllowed(callID string) {
 // live harness calls it when the prompt arrives, because the calls that
 // follow can be judged before the prompt is observed.
 func (e *Engine) BeginRequest(ev *event.Event) {
-	if e.St.mar.request == ev {
+	// A queued prompt can reach Observe after a newer live request has
+	// already reserved a run. Only a newer prompt may reset its allowance.
+	current := e.St.mar.request
+	if current == ev || current != nil && ev.Seq > 0 && ev.Seq <= current.Seq {
 		return
 	}
 	e.St.mar.request = ev

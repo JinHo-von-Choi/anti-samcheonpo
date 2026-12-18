@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestAuditProfileIsPrivateAndDoesNotOverwrite(t *testing.T) {
@@ -16,7 +17,12 @@ func TestAuditProfileIsPrivateAndDoesNotOverwrite(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for range 4 {
-		wg.Go(func() { end := p.stage("parse"); p.sql.Add(1); end() })
+		wg.Go(func() {
+			defer p.stage("parse")()
+			p.sql.Add(1)
+			// An atomic increment alone can finish within one Windows clock tick.
+			time.Sleep(time.Millisecond)
+		})
 	}
 	wg.Wait()
 	if err = p.finish(); err != nil {

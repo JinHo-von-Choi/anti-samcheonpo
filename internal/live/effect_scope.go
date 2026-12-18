@@ -140,6 +140,18 @@ func (s *Session) scriptEffects(cwd, cmd string) ([]classify.Effect, string) {
 	const limit = 64 << 10
 	var effects []classify.Effect
 	var hashes []string
+	// The host may name a workspace by its alias or its physical path.
+	// Compare resolved scripts to the physical root and constrain the open
+	// to that same directory even if a link changes after resolution.
+	physical, err := filepath.EvalSymlinks(s.Root)
+	if err != nil {
+		return nil, fp.Hash()
+	}
+	root, err := os.OpenRoot(physical)
+	if err != nil {
+		return nil, fp.Hash()
+	}
+	defer root.Close()
 	for _, seg := range shellSegments(cmd) {
 		w := shellWords(seg)
 		if len(w) == 0 {
@@ -161,21 +173,26 @@ func (s *Session) scriptEffects(cwd, cmd string) ([]classify.Effect, string) {
 		if !filepath.IsAbs(source) {
 			source = filepath.Join(cwd, source)
 		}
-		if _, ok := s.inRoot(source); !ok {
+		rel, err := filepath.Rel(s.Root, source)
+		if err != nil || !filepath.IsLocal(rel) {
+			rel, err = filepath.Rel(physical, source)
+		}
+		if err != nil || !filepath.IsLocal(rel) {
 			continue
 		}
 		file, err := filepath.EvalSymlinks(source)
 		if err != nil {
 			continue
 		}
-		if _, ok := s.inRoot(file); !ok {
+		rel, err = filepath.Rel(physical, file)
+		if err != nil || !filepath.IsLocal(rel) {
 			continue
 		}
-		st, err := os.Stat(file)
+		st, err := root.Stat(rel)
 		if err != nil || !st.Mode().IsRegular() || st.Size() > limit {
 			continue
 		}
-		stream, err := os.Open(file)
+		stream, err := root.Open(rel)
 		if err != nil {
 			continue
 		}

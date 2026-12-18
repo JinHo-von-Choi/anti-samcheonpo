@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/contract"
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/event"
 )
 
 func TestBuriedRemainder(t *testing.T) {
@@ -69,6 +70,33 @@ func TestAcceptedSuiteReservesInputUntilCancellation(t *testing.T) {
 			}
 			b.e.NoteAllowed(ev)
 		}
+	}
+}
+
+func TestDelayedPromptDoesNotReopenFullSuiteBudget(t *testing.T) {
+	e := newB(t, "버튼 문구 고쳐 줘", nil).e
+	e.Mode = "live"
+	e.Cfg.Detectors.S1.FullChecksPerRequest = 1
+	e.Cfg.Detectors.S1.FullCheckCommands = []string{"check-conformance"}
+	old := &event.Event{Kind: event.KindPrompt, Seq: 2, Text: "전체 시험 돌려"}
+	current := &event.Event{Kind: event.KindPrompt, Seq: 4, Text: "문구만 고쳐 줘"}
+	e.BeginRequest(old)
+	e.BeginRequest(current)
+	run := shellRun("sh scripts/check-conformance.sh", 0, "ok", 0)
+	run.CallID, run.Seq = "first", 5
+	e.NoteAllowed(run)
+	next := *run
+	next.CallID, next.Seq = "second", 6
+	for _, prompt := range []*event.Event{old, current} {
+		e.Observe(prompt)
+		if sig := e.FullBudgetPre(&next); sig == nil || sig.Rule != RuleFullBudget {
+			t.Fatalf("observing prompt %d reopened the current request", prompt.Seq)
+		}
+	}
+	e.BeginRequest(&event.Event{Kind: event.KindPrompt, Seq: 7, Text: "제목도 고쳐 줘"})
+	next.Seq = 8
+	if sig := e.FullBudgetPre(&next); sig != nil {
+		t.Fatalf("new request retained a prior allowance: %+v", sig)
 	}
 }
 
