@@ -1,6 +1,7 @@
 package live
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/classify"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/fp"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/pathnorm"
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/procgroup"
 )
 
 // Only the control channel grants execution. Restart loses this permission
@@ -134,42 +136,175 @@ func relevantMounts(root, target, data string) (bool, string) {
 	return len(ids) > 0, strings.Join(ids, "\n")
 }
 
-// Inspect only small, regular workspace scripts. Never follow the script to
-// a different workspace or execute it while classifying an invocation.
+const (
+	scriptLimit       = 64 << 10
+	scriptUnavailable = "script_unavailable"
+)
+
+// A path can change between Stat and Open. Never wait for a pipe writer
+// or classify bytes from a different file as the inspected script.
+func readEffectScript(root *os.Root, rel string, expected os.FileInfo) ([]byte, error) {
+	f, err := procgroup.OpenFileForInspection(root, rel)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() || st.Size() > scriptLimit || !os.SameFile(expected, st) || expected.Size() != st.Size() || !expected.ModTime().Equal(st.ModTime()) {
+		return nil, errors.New("script changed before inspection")
+	}
+	body, err := io.ReadAll(io.LimitReader(f, scriptLimit+1))
+	if err != nil {
+		return nil, err
+	}
+	after, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) != st.Size() || after.Size() != st.Size() || !after.ModTime().Equal(st.ModTime()) {
+		return nil, errors.New("script changed during inspection")
+	}
+	return body, nil
+}
+
+// The descriptor can still refer to the old inode after a rename. Check
+// the original invocation path as well, including any workspace aliases.
+func scriptPathMatches(source, resolved string, expected os.FileInfo) bool {
+	current, err := filepath.EvalSymlinks(source)
+	if err != nil || current != resolved {
+		return false
+	}
+	st, err := os.Stat(current)
+	return err == nil && st.Mode().IsRegular() && os.SameFile(st, expected) &&
+		st.Size() == expected.Size() && st.ModTime().Equal(expected.ModTime())
+}
+
+// A bare command is resolved by the host's PATH, which the hook does not
+// supply. An interpreter's script operand is instead a path relative to cwd.
+func localScriptPath(w []string) string {
+	if len(w) > 0 && w[0] == "sudo" {
+		w = w[1:]
+	}
+	if len(w) == 0 {
+		return ""
+	}
+	shell := pathnorm.CommandBase(w[0])
+	if !shellWrappers[shell] {
+		if filepath.Base(w[0]) == w[0] {
+			return ""
+		}
+		return w[0]
+	}
+	w = w[1:]
+	noexec := false
+	for len(w) > 0 {
+		arg := w[0]
+		w = w[1:]
+		if arg == "--" {
+			if noexec || len(w) == 0 {
+				return ""
+			}
+			return w[0]
+		}
+		if !strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "+") {
+			if noexec {
+				return ""
+			}
+			return arg
+		}
+		if arg == "-" || arg == "--command" || strings.EqualFold(arg, "-command") {
+			return ""
+		}
+		if shell == "pwsh" || shell == "powershell" {
+			if strings.EqualFold(arg, "-c") || strings.EqualFold(arg, "-encodedcommand") {
+				return ""
+			}
+			continue
+		}
+		short := !strings.HasPrefix(arg, "--")
+		if short && arg[0] == '-' && strings.ContainsAny(arg, "cs") {
+			return "" // command string or standard input
+		}
+		if short && strings.Contains(arg, "n") {
+			noexec = arg[0] == '-'
+		}
+		if arg == "--rcfile" || arg == "--init-file" || short && strings.HasSuffix(strings.ToLower(arg), "o") {
+			if len(w) == 0 {
+				return ""
+			}
+			if short && w[0] == "noexec" {
+				noexec = arg[0] == '-'
+			}
+			w = w[1:]
+		}
+	}
+	return ""
+}
+
+// Only inspect small, regular workspace scripts. A mention of a script
+// in another command does not require opening the workspace.
 func (s *Session) scriptEffects(cwd, cmd string) ([]classify.Effect, string) {
-	const limit = 64 << 10
 	var effects []classify.Effect
 	var hashes []string
-	// The host may name a workspace by its alias or its physical path.
-	// Compare resolved scripts to the physical root and constrain the open
-	// to that same directory even if a link changes after resolution.
-	physical, err := filepath.EvalSymlinks(s.Root)
-	if err != nil {
-		return nil, fp.Hash()
+	var root *os.Root
+	var physical string
+	unavailable := false
+	markUnavailable := func() {
+		if !unavailable {
+			effects = append(effects, classify.Effect{Kind: scriptUnavailable, Target: "script", Uncertain: true})
+			unavailable = true
+		}
 	}
-	root, err := os.OpenRoot(physical)
-	if err != nil {
-		return nil, fp.Hash()
-	}
-	defer root.Close()
-	for _, seg := range shellSegments(cmd) {
+	inspected := 0
+	runnable := classify.RunnableText(cmd)
+	knownDir := true
+	for i, seg := range shellSegments(runnable) {
 		w := shellWords(seg)
-		if len(w) == 0 {
+		if len(w) > 0 && (w[0] == "cd" || w[0] == "pushd" || w[0] == "popd") {
+			// Only a literal leading cd joined with && establishes a directory
+			// unconditionally for the next command. Other branches can diverge.
+			knownDir = i == 0 && w[0] == "cd" && len(w) == 2 &&
+				strings.HasPrefix(runnable, seg+"&&") && !strings.Contains(runnable, "||") &&
+				w[1] != "" && !strings.HasPrefix(w[1], "-") && !strings.ContainsAny(w[1], "$~*?[]{}")
+			if knownDir {
+				if filepath.IsAbs(w[1]) {
+					cwd = w[1]
+				} else {
+					cwd = filepath.Join(cwd, w[1])
+				}
+			}
 			continue
 		}
-		if w[0] == "sudo" {
-			w = w[1:]
-		}
-		if len(w) == 0 {
+		source := localScriptPath(w)
+		if !strings.HasSuffix(source, ".sh") {
 			continue
 		}
-		if shellWrappers[pathnorm.CommandBase(w[0])] {
-			w = w[1:]
+		if inspected == 4 {
+			effects = append(effects, classify.Effect{Kind: "nested", Uncertain: true})
+			break
 		}
-		if len(w) == 0 || !strings.HasSuffix(w[0], ".sh") {
+		inspected++
+		if !knownDir && !filepath.IsAbs(source) {
+			markUnavailable()
 			continue
 		}
-		source := w[0]
+		if root == nil {
+			var err error
+			physical, err = filepath.EvalSymlinks(s.Root)
+			if err != nil {
+				markUnavailable()
+				break
+			}
+			root, err = os.OpenRoot(physical)
+			if err != nil {
+				markUnavailable()
+				break
+			}
+			defer root.Close()
+		}
 		if !filepath.IsAbs(source) {
 			source = filepath.Join(cwd, source)
 		}
@@ -182,6 +317,7 @@ func (s *Session) scriptEffects(cwd, cmd string) ([]classify.Effect, string) {
 		}
 		file, err := filepath.EvalSymlinks(source)
 		if err != nil {
+			markUnavailable()
 			continue
 		}
 		rel, err = filepath.Rel(physical, file)
@@ -189,24 +325,21 @@ func (s *Session) scriptEffects(cwd, cmd string) ([]classify.Effect, string) {
 			continue
 		}
 		st, err := root.Stat(rel)
-		if err != nil || !st.Mode().IsRegular() || st.Size() > limit {
-			continue
-		}
-		stream, err := root.Open(rel)
 		if err != nil {
+			markUnavailable()
 			continue
 		}
-		body, err := io.ReadAll(io.LimitReader(stream, limit+1))
-		stream.Close()
-		if err != nil || len(body) > limit {
+		if !st.Mode().IsRegular() || st.Size() > scriptLimit {
+			markUnavailable()
+			continue
+		}
+		body, err := readEffectScript(root, rel, st)
+		if err != nil || !scriptPathMatches(source, file, st) {
+			markUnavailable()
 			continue
 		}
 		hashes = append(hashes, fp.Hash(file, string(body)))
 		effects = append(effects, classify.Effects(string(body))...)
-		if len(hashes) == 4 {
-			effects = append(effects, classify.Effect{Kind: "nested", Uncertain: true})
-			break
-		}
 	}
 	return effects, fp.Hash(hashes...)
 }

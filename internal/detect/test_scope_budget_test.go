@@ -100,6 +100,40 @@ func TestDelayedPromptDoesNotReopenFullSuiteBudget(t *testing.T) {
 	}
 }
 
+func TestDuplicateFirstPromptKeepsBudget(t *testing.T) {
+	e := newB(t, "문구를 고쳐 줘", nil).e
+	e.Mode = "live"
+	e.Cfg.Detectors.S1.FullChecksPerRequest = 1
+	first := event.Event{Kind: event.KindPrompt, Seq: 0, Text: "문구를 고쳐 줘"}
+	e.BeginRequest(&first)
+	run := shellRun("go test ./...", 0, "ok", 0)
+	run.CallID, run.Seq = "first", 1
+	e.NoteAllowed(run)
+	duplicate := first
+	e.Observe(&duplicate)
+	run.CallID, run.Seq = "next", 2
+	if sig := e.FullBudgetPre(run); sig == nil || sig.Rule != RuleFullBudget {
+		t.Fatal("duplicate delivery of prompt zero opened a second allowance")
+	}
+}
+
+func TestFirstPromptCannotResetLaterBudget(t *testing.T) {
+	e := newB(t, "작업을 시작해 줘", nil).e
+	e.Mode = "live"
+	e.Cfg.Detectors.S1.FullChecksPerRequest = 1
+	first := &event.Event{Kind: event.KindPrompt, Seq: 0, Text: "전체 시험 돌려"}
+	e.BeginRequest(first)
+	e.BeginRequest(&event.Event{Kind: event.KindPrompt, Seq: 1, Text: "문구를 고쳐 줘"})
+	run := shellRun("go test ./...", 0, "ok", 0)
+	run.CallID, run.Seq = "first", 2
+	e.NoteAllowed(run)
+	e.Observe(first)
+	run.CallID, run.Seq = "next", 3
+	if sig := e.FullBudgetPre(run); sig == nil || sig.Rule != RuleFullBudget {
+		t.Fatal("late delivery of the first prompt reset a later request")
+	}
+}
+
 func TestFullRequestWording(t *testing.T) {
 	for text, want := range map[string]bool{"전체 시험 돌려": true, "run the full tests": true, "전체 시험 돌리지 마": false, "don't run the full test suite": false, "버튼 고쳐": false} {
 		if got := fullRequestRe.MatchString(text) && !fullRequestNotRe.MatchString(text); got != want {

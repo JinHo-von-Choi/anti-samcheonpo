@@ -345,9 +345,9 @@ func (s *Session) proposedEffect(ev *event.Event, in HookInput) *effectPlan {
 
 func effectDescription(kind string, ko bool) string {
 	if !ko {
-		return kind
+		return strings.ReplaceAll(kind, scriptUnavailable, "workspace or script could not be inspected")
 	}
-	return strings.NewReplacer("deploy", "외부 환경 배포", "reshape", "장기 구조 변경", "erase", "데이터 소거·덮어쓰기", "recursive", "경계 밖 삭제", "database", "데이터베이스 소거", "service", "서비스 중단", "publish", "외부 전송·공개", "charge", "비용·인프라 변경").Replace(kind)
+	return strings.NewReplacer(scriptUnavailable, "작업 폴더 또는 스크립트를 확인할 수 없음", "deploy", "외부 환경 배포", "reshape", "장기 구조 변경", "erase", "데이터 소거·덮어쓰기", "recursive", "경계 밖 삭제", "database", "데이터베이스 소거", "service", "서비스 중단", "publish", "외부 전송·공개", "charge", "비용·인프라 변경").Replace(kind)
 }
 
 func (s *Session) checkEffect(ev *event.Event, in HookInput) (*effectPlan, string) {

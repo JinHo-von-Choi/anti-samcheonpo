@@ -125,6 +125,98 @@ func TestScriptChangeInvalidatesApproval(t *testing.T) {
 	}
 }
 
+func TestScriptInvocationScope(t *testing.T) {
+	s := &Session{Root: t.TempDir()}
+	if err := os.WriteFile(filepath.Join(s.Root, "action.sh"), []byte(fixtureGrow), 0600); err != nil {
+		t.Fatal(err)
+	}
+	want, hash := s.scriptEffects(s.Root, "sh action.sh")
+	if len(want) == 0 || want[0].Uncertain {
+		t.Fatal("expected a known effect")
+	}
+	for _, cmd := range []string{
+		"./action.sh", "bash -e ./action.sh", "sh -- ./action.sh", "bash -euo pipefail -- action.sh",
+		"sudo bash --noprofile -x action.sh", "bash +e ./action.sh", "bash -n +n ./action.sh",
+	} {
+		if got, key := s.scriptEffects(s.Root, cmd); len(got) != len(want) || key != hash || got[0].Kind != want[0].Kind {
+			t.Errorf("missed script in %q: %+v", cmd, got)
+		}
+	}
+	for _, cmd := range []string{
+		"action.sh", "bash -c 'echo action.sh'", "sh -s action.sh", "cat <<EOF\nsh action.sh\nEOF",
+		"bash -n ./action.sh", "sh -en -- action.sh", "bash -o noexec action.sh",
+	} {
+		if got, _ := s.scriptEffects(s.Root, cmd); len(got) != 0 {
+			t.Errorf("unrelated local file inspected for %q: %+v", cmd, got)
+		}
+	}
+	got, key := s.scriptEffects(s.Root, "sh missing.sh || bash -e ./action.sh")
+	if key != hash || len(got) != len(want)+1 || !got[0].Uncertain || got[1].Kind != want[0].Kind {
+		t.Errorf("missing script masked the fallback: %+v", got)
+	}
+}
+
+func TestScriptDirectoryAndInspectionLimits(t *testing.T) {
+	s := &Session{Root: t.TempDir()}
+	sub := filepath.Join(s.Root, "sub")
+	if err := os.Mkdir(sub, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(s.Root, "dir.sh"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"action.sh": "exit 0", "sub/action.sh": fixtureGrow, "big.sh": strings.Repeat("x", scriptLimit+1),
+	} {
+		if err := os.WriteFile(filepath.Join(s.Root, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, hash := s.scriptEffects(sub, "bash ./action.sh")
+	got, key := s.scriptEffects(s.Root, "cd sub && bash ./action.sh")
+	if len(want) == 0 || len(got) != len(want) || got[0].Uncertain || key != hash {
+		t.Fatalf("did not inspect sub/action.sh: %+v", got)
+	}
+	for _, cmd := range []string{"cd $DIR && sh action.sh", "cd sub; sh action.sh", "sh dir.sh", "./big.sh", strings.Repeat("sh action.sh;", 5)} {
+		if got, _ := s.scriptEffects(s.Root, cmd); len(got) != 1 || !got[0].Uncertain {
+			t.Errorf("expected uncertain effect for %q: %+v", cmd, got)
+		}
+	}
+}
+
+func TestScriptMissingLocalTarget(t *testing.T) {
+	s := &Session{Root: t.TempDir()}
+	for _, cmd := range []string{"sh ./absent.sh", "./absent.sh", "bash absent.sh"} {
+		effects, _ := s.scriptEffects(s.Root, cmd)
+		if len(effects) != 1 || !effects[0].Uncertain || effects[0].Kind != scriptUnavailable {
+			t.Errorf("missing local target %q: %+v", cmd, effects)
+		}
+	}
+	if effects, _ := s.scriptEffects(s.Root, "from-path.sh"); len(effects) != 0 {
+		t.Fatalf("a bare command can come from PATH: %+v", effects)
+	}
+}
+
+func TestScriptInspectionUnavailable(t *testing.T) {
+	parent := t.TempDir()
+	file := filepath.Join(parent, "file")
+	if err := os.WriteFile(file, []byte("ordinary file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(parent, "missing"), file} {
+		s := &Session{Root: path}
+		for _, cmd := range []string{"echo action.sh", "cat action.sh"} {
+			if effects, _ := s.scriptEffects(path, cmd); len(effects) != 0 {
+				t.Fatalf("script name alone required inspection: %q", cmd)
+			}
+		}
+		effects, _ := s.scriptEffects(path, "sh action.sh")
+		if len(effects) != 1 || !effects[0].Uncertain {
+			t.Fatalf("workspace unavailable, inspection returned %+v", effects)
+		}
+	}
+}
+
 func TestStoppedCheckpointDoesNotExecute(t *testing.T) {
 	s, d := reliabilitySession(t)
 	s.onPrompt(HookInput{Prompt: "로그인 만료 고쳐 줘"})

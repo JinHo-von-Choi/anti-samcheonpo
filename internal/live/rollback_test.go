@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/event"
@@ -22,7 +23,16 @@ func TestShellChangesAreOnlyCandidates(t *testing.T) {
 	}
 	ev := &event.Event{Tool: event.ToolShell, Cmd: "echo after > notes.txt", ShellWrites: []string{"notes.txt"}}
 	ev.ExecFP, _ = fp.ExecFP(ev.Cmd, "")
-	s.snapshotShellCandidates(ev, time.Time{})
+	// Exercise both deadline paths without charging scheduler delays to the
+	// snapshot. The reads and writes still use the real workspace.
+	synctest.Test(t, func(t *testing.T) {
+		late := *ev
+		s.snapshotShellCandidates(&late, time.Now().Add(-time.Second))
+		if late.ShellChangeReason != "shell_write_snapshot_budget" || len(late.ShellBefore) != 0 {
+			t.Fatalf("expired budget: reason=%q snapshots=%d", late.ShellChangeReason, len(late.ShellBefore))
+		}
+		s.snapshotShellCandidates(ev, time.Time{})
+	})
 	if err := os.WriteFile(path, []byte("user or agent"), 0o600); err != nil {
 		t.Fatal(err)
 	}

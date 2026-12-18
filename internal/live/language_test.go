@@ -41,10 +41,21 @@ func TestMessagesFollowTheUsersLanguage(t *testing.T) {
 	}
 }
 
-// The second whole-suite run of a request is refused before it runs, also
-// when it is buried in a compound command, and a new request opens one more.
+func writeTestShellGate(t *testing.T, root, name string) {
+	t.Helper()
+	dir := filepath.Join(root, "scripts")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nexit 0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Each request allows one whole-suite run, even inside a compound command.
 func TestFullSuiteBudgetIsEnforcedBeforeTheRun(t *testing.T) {
 	h := startDaemon(t)
+	writeTestShellGate(t, h.proj, "check-conformance.sh")
 	yml := filepath.Join(h.proj, ".samcheonpo.yml")
 	b, err := os.ReadFile(yml)
 	if err != nil {

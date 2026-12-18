@@ -39,7 +39,7 @@ import (
 )
 
 // Version is set at build time.
-var Version = "0.17.0"
+var Version = "0.17.1"
 
 var (
 	flagDB        string

@@ -249,7 +249,7 @@ func (e *Engine) BeginRequest(ev *event.Event) {
 	// A queued prompt can reach Observe after a newer live request has
 	// already reserved a run. Only a newer prompt may reset its allowance.
 	current := e.St.mar.request
-	if current == ev || current != nil && ev.Seq > 0 && ev.Seq <= current.Seq {
+	if current != nil && ev.Seq <= current.Seq {
 		return
 	}
 	e.St.mar.request = ev

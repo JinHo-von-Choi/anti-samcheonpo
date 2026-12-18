@@ -18,6 +18,7 @@ import (
 // workspace is still running when the turn ends.
 func TestLeftoverProcessIsToldAtStop(t *testing.T) {
 	root := t.TempDir()
+	writeTestShellGate(t, root, "e2e.sh")
 	d, ss := heavyDaemon(t, root)
 	s := ss[0]
 	heavyCall(t, d, s, "PreToolUse", "c1", "bash scripts/e2e.sh", nil)
@@ -50,6 +51,7 @@ func TestLeftoverProcessIsToldAtStop(t *testing.T) {
 
 func TestLeftoverTellsEachProcessOnceAndSkipsTheHostsOwn(t *testing.T) {
 	root := t.TempDir()
+	writeTestShellGate(t, root, "e2e.sh")
 	d, ss := heavyDaemon(t, root)
 	s := ss[0]
 	start := func(arg string) *exec.Cmd {

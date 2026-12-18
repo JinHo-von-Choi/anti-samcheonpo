@@ -24,11 +24,11 @@ Depending on the [agent](docs/support-matrix.md) and [rule](docs/reference.md#�
 
 Download the archive for your OS and CPU, plus `SHA256SUMS`, from [Releases](https://github.com/JinHo-von-Choi/anti-samcheonpo/releases/latest). Archives are provided for Linux, macOS, and Windows on amd64 and arm64.
 
-The example uses 0.17.0 for Linux x86-64. Before upgrading, stop the daemon and [back up your data](docs/getting-started.md#기존-버전에서-업그레이드). Earlier versions cannot open a ledger upgraded to schema 18.
+The example uses 0.17.1 for Linux x86-64. Before upgrading, stop the daemon and [back up your data](docs/getting-started.md#기존-버전에서-업그레이드). Versions 0.16.0 and earlier cannot open a ledger upgraded to schema 18.
 
 ```sh
 sha256sum --ignore-missing -c SHA256SUMS
-tar -xzf samcheonpo_0.17.0_linux_amd64.tar.gz
+tar -xzf samcheonpo_0.17.1_linux_amd64.tar.gz
 mkdir -p ~/.local/bin
 cp samcheonpo samcheonpo-hook ~/.local/bin/
 export PATH="$HOME/.local/bin:$PATH"
@@ -40,8 +40,8 @@ Keep both executables in the **same directory** and add it to your shell's persi
 To install from source, use Go 1.27.1 or later and install both commands.
 
 ```sh
-go install github.com/JinHo-von-Choi/anti-samcheonpo/cmd/samcheonpo@v0.17.0
-go install github.com/JinHo-von-Choi/anti-samcheonpo/cmd/samcheonpo-hook@v0.17.0
+go install github.com/JinHo-von-Choi/anti-samcheonpo/cmd/samcheonpo@v0.17.1
+go install github.com/JinHo-von-Choi/anti-samcheonpo/cmd/samcheonpo-hook@v0.17.1
 ```
 
 ## Start using it

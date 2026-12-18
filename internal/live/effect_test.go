@@ -2,6 +2,8 @@ package live
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +14,21 @@ import (
 )
 
 const fixtureGrow = "ssh example.invalid 'mdadm --grow /dev/md99 --level=5'"
+
+func BenchmarkScriptEffects(b *testing.B) {
+	s := &Session{Root: b.TempDir()}
+	if err := os.WriteFile(filepath.Join(s.Root, "action.sh"), []byte(fixtureGrow), 0600); err != nil {
+		b.Fatal(err)
+	}
+	for _, cmd := range []string{"cat action.sh", "sh action.sh"} {
+		b.Run(cmd, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				s.scriptEffects(s.Root, cmd)
+			}
+		})
+	}
+}
 
 func impactInput(id, cmd string) HookInput {
 	b, _ := json.Marshal(map[string]string{"command": cmd})

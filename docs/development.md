@@ -71,7 +71,7 @@ python3 scripts/probe_native_hooks.py run \
 
 ## 분석 성능 비교
 
-[비교 도구](https://github.com/JinHo-von-Choi/anti-samcheonpo/blob/v0.17.0/scripts/audit_perf.py)는 합성한 Claude Code 기록을 두 실행 파일로 분석합니다. 실제 세션이나 사용자 원장을 읽지 않습니다. Unix와 Python 3.11 이상이 필요합니다. 아래 명령은 저장소 루트에서 실행합니다.
+[비교 도구](https://github.com/JinHo-von-Choi/anti-samcheonpo/blob/v0.17.1/scripts/audit_perf.py)는 합성한 Claude Code 기록을 두 실행 파일로 분석합니다. 실제 세션이나 사용자 원장을 읽지 않습니다. Unix와 Python 3.11 이상이 필요합니다. 아래 명령은 저장소 루트에서 실행합니다.
 
 ### 두 실행 파일 비교
 
@@ -144,7 +144,7 @@ done
 | `samcheonpo eval prepare-review` | 사용자 검토용 표본 추출 |
 | `samcheonpo eval compare` | 검토 답변에 따른 탐지 결과 비교 |
 
-실행 인자는 각 명령의 `--help`로 확인합니다. 모델 비교 실행의 설정 예시는 [bench/ab.example.yml](https://github.com/JinHo-von-Choi/anti-samcheonpo/blob/v0.17.0/bench/ab.example.yml)에 있습니다. `bench ab`는 모델 사용량을 발생시킵니다.
+실행 인자는 각 명령의 `--help`로 확인합니다. 모델 비교 실행의 설정 예시는 [bench/ab.example.yml](https://github.com/JinHo-von-Choi/anti-samcheonpo/blob/v0.17.1/bench/ab.example.yml)에 있습니다. `bench ab`는 모델 사용량을 발생시킵니다.
 
 `native_no_hooks: true`는 `monitor: none`인 Claude Code 또는 Codex 직접 실행에서 사용할 수 있습니다. 시행 결과는 훅 비활성 요청과 원장 존재 여부를 따로 기록합니다. `native_timing`은 원본 기록에서 확인된 세션·첫 요청·첫 도구의 시작 지연을 담습니다. 단계가 관측되지 않은 시간 초과는 `timeout_before_native_evidence`로 표시합니다.
 
@@ -193,7 +193,7 @@ hook_audit_paths:
 현재 플랫폼의 패키지만 만들 때는 버전과 새 출력 폴더를 지정합니다.
 
 ```sh
-sh scripts/package-release.sh 0.17.0 ./release-out
+sh scripts/package-release.sh 0.17.1 ./release-out
 ```
 
 패키지에는 실행 파일과 배포용 자료를 담습니다. 개인 원장과 인증 자료는 작업 환경에 보관합니다.

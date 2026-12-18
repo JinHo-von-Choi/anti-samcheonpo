@@ -24,11 +24,11 @@
 
 [릴리즈](https://github.com/JinHo-von-Choi/anti-samcheonpo/releases/latest)에서 운영체제·CPU에 맞는 압축 파일과 `SHA256SUMS`를 받으세요. Linux·macOS·Windows의 amd64/arm64 파일을 제공합니다.
 
-아래 예시는 Linux x86-64용 0.17.0 기준입니다. 기존 사용자는 원장을 열기 전에 [설정과 원장을 백업](docs/getting-started.md#기존-버전에서-업그레이드)하세요. 0.17.0에서 갱신한 원장은 이전 버전에서 열 수 없습니다.
+아래 예시는 Linux x86-64용 0.17.1 기준입니다. 기존 사용자는 원장을 열기 전에 [설정과 원장을 백업](docs/getting-started.md#기존-버전에서-업그레이드)하세요. 0.17.x에서 갱신한 원장은 0.16.0 이하에서 열 수 없습니다.
 
 ```sh
 sha256sum --ignore-missing -c SHA256SUMS
-tar -xzf samcheonpo_0.17.0_linux_amd64.tar.gz
+tar -xzf samcheonpo_0.17.1_linux_amd64.tar.gz
 mkdir -p ~/.local/bin
 cp samcheonpo samcheonpo-hook ~/.local/bin/
 export PATH="$HOME/.local/bin:$PATH"
