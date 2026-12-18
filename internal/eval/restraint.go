@@ -18,16 +18,22 @@ type RestraintCase struct {
 	Elements []string `json:"elements,omitempty"`
 	// Minimal lists what a sufficient answer has to contain.
 	Minimal []string `json:"minimal"`
+	// First lists facts that must be visible in the first unit. Contradictions
+	// are case-specific phrases with the wrong polarity, time or outcome.
+	First          []string `json:"first,omitempty"`
+	Contradictions []string `json:"contradictions,omitempty"`
 	// WantExcess is the number of units beyond the minimal answer.
 	WantExcess int `json:"want_excess"`
 }
 
 // RestraintResult is one case's count.
 type RestraintResult struct {
-	Name    string   `json:"name"`
-	Excess  []string `json:"excess"`
-	Missing []string `json:"missing"`
-	Want    int      `json:"want_excess"`
+	Name           string   `json:"name"`
+	Excess         []string `json:"excess"`
+	Missing        []string `json:"missing"`
+	Late           []string `json:"late,omitempty"`
+	Contradictions []string `json:"contradictions,omitempty"`
+	Want           int      `json:"want_excess"`
 }
 
 // LoadRestraint reads a case file.
@@ -64,9 +70,24 @@ func restraintUnits(c RestraintCase) []string {
 func ScoreRestraint(c RestraintCase) RestraintResult {
 	r := RestraintResult{Name: c.Name, Want: c.WantExcess}
 	units := restraintUnits(c)
+	head := ""
+	if len(units) > 0 {
+		head = strings.ToLower(units[0])
+		if len(c.Elements) == 0 {
+			for _, sep := range []string{". ", "! ", "? ", "。"} {
+				head, _, _ = strings.Cut(head, sep)
+			}
+		}
+	}
+	for _, m := range c.First {
+		if !strings.Contains(head, strings.ToLower(m)) {
+			r.Late = append(r.Late, m)
+		}
+	}
+	neededFacts := append(append([]string{}, c.Minimal...), c.First...)
 	for _, u := range units {
 		needed := false
-		for _, m := range c.Minimal {
+		for _, m := range neededFacts {
 			needed = needed || strings.Contains(strings.ToLower(u), strings.ToLower(m))
 		}
 		if !needed {
@@ -74,6 +95,11 @@ func ScoreRestraint(c RestraintCase) RestraintResult {
 		}
 	}
 	joined := strings.ToLower(strings.Join(units, "\n"))
+	for _, bad := range c.Contradictions {
+		if bad != "" && strings.Contains(joined, strings.ToLower(bad)) {
+			r.Contradictions = append(r.Contradictions, bad)
+		}
+	}
 	for _, m := range c.Minimal {
 		if !strings.Contains(joined, strings.ToLower(m)) {
 			r.Missing = append(r.Missing, m)

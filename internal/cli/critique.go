@@ -29,41 +29,17 @@ const (
 
 // promptPlaceholder marks the argument that carries the prompt, for a command
 // that cannot read it from standard input.
-const promptPlaceholder = "{prompt}"
+const promptPlaceholder = live.CritiquePromptPlaceholder
 
 // cwdPlaceholder is replaced by the empty directory the reviewer runs in.
-const cwdPlaceholder = "{cwd}"
+const cwdPlaceholder = live.CritiqueCwdPlaceholder
 
 // maxArgChange keeps a prompt passed as one argument under the kernel's limit
 // for a single argument.
 const maxArgChange = 90 << 10
 
-// defaultCritiqueCommands run a model under the user's own login, without
-// tools and session history, so the reviewer sees only what it is given.
-var defaultCritiqueCommands = map[string][]string{
-	"claude":  {"claude", "-p", "--model", "haiku", "--tools", "", "--no-session-persistence", "--disable-slash-commands", "--settings", `{"disableAllHooks":true}`},
-	"codex":   {"codex", "exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-"},
-	"mcode":   {"mcode", "exec", "--cwd", cwdPlaceholder, "--input", "-", "--permission", "off", "--timeout", "170s"},
-	"agy":     {"agy", "-p", promptPlaceholder, "--mode", "plan", "--sandbox", "--print-timeout", "170s"},
-	"copilot": {"copilot", "-p", promptPlaceholder, "-s"},
-	"cursor":  {"cursor-agent", "-p", promptPlaceholder, "--mode", "ask", "--output-format", "text", "--trust"},
-}
-
-// Agents with no entry use Claude: Hermes keeps its tools with any toolset
-// filter, so text in a reviewed change could act through it; OpenClaw and
-// OpenCode have no invocation that works without further setup. Any of them
-// can be named in quality.critique.command.
-
-// critiqueCommand picks the configured command, or the default for the agent
-// doing the work, or Claude's.
 func critiqueCommand(configured []string, agent string) []string {
-	if len(configured) > 0 {
-		return configured
-	}
-	if argv, ok := defaultCritiqueCommands[strings.TrimSpace(agent)]; ok {
-		return argv
-	}
-	return defaultCritiqueCommands["claude"]
+	return live.CritiqueCommand(configured, agent)
 }
 
 const critiquePromptKo = `너는 이 변경을 처음 보는 검토자다. 아래의 요청과 변경만 보고 판단한다. 작성자의 설명은 제공되지 않는다.

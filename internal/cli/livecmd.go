@@ -113,15 +113,16 @@ func statuslineCmd() *cobra.Command {
 }
 
 func slashCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "cmd <accept|edit|skip|keep|steer|summary|check|status|card|rollback|extend> [arg]",
+	var session string
+	c := &cobra.Command{
+		Use:   "cmd <accept|edit|skip|keep|steer|summary|check|status|card|rollback|extend|effects|approve-effect|reject-effect|settle-effect|reconsider-effect> [arg]",
 		Short: lang.T("플러그인 슬래시 명령 처리"),
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			wd, _ := os.Getwd()
 			// slash commands pass their arguments unquoted ("apply 1a2b3c4d")
 			arg := strings.Join(args[1:], " ")
-			text, errText, ok := live.RequestCommand(hookclient.Query, live.CommandInput{Name: args[0], Root: wd, Session: os.Getenv("CLAUDE_SESSION_ID"), Arg: arg}, 170*time.Second)
+			text, errText, ok := live.RequestCommand(hookclient.Query, live.CommandInput{Name: args[0], Root: wd, Session: session, Arg: arg}, 170*time.Second)
 			if !ok {
 				return fmt.Errorf("%s", lang.T("삼천포 데몬에 연결하지 못했다. 에이전트 세션이 시작되면 자동으로 뜬다"))
 			}
@@ -132,6 +133,8 @@ func slashCmd() *cobra.Command {
 			return nil
 		},
 	}
+	c.Flags().StringVar(&session, "session", os.Getenv("CLAUDE_SESSION_ID"), lang.T("대상 세션 ID"))
+	return c
 }
 
 func installCmd() *cobra.Command {

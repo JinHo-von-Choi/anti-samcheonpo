@@ -121,6 +121,15 @@ func ValidateRows(rows []TrialResult) error {
 		if r.Arm == "" || r.Task == "" || r.Trial < 0 {
 			return fmt.Errorf("row %d: missing or invalid trial identity", i+1)
 		}
+		if g := r.StopReview; g != nil && (g.FalseHolds < 0 || g.UncheckedPasses < 0 || !r.IndependentGrader || r.GraderDigest == "") {
+			return fmt.Errorf("row %d: invalid independent stop review", i+1)
+		}
+		if m := r.Checks; m != nil && (m.Repeated < 0 || m.RepeatedMS < 0 || m.UnknownScope < 0 || m.MissingDuration < 0 || m.MissingDuration > m.Repeated) {
+			return fmt.Errorf("row %d: invalid check metrics", i+1)
+		}
+		if a := r.MonitorActions; a != nil && a.TargetDeliveries != nil && (*a.TargetDeliveries < 0 || *a.TargetDeliveries > r.MonitorDelivered || r.RuleUnderTest == "") {
+			return fmt.Errorf("row %d: invalid rule deliveries", i+1)
+		}
 		if r.TotalKRW < 0 || r.WasteKRW < 0 || r.WasteKRW > r.TotalKRW {
 			return fmt.Errorf("row %d: invalid cost", i+1)
 		}

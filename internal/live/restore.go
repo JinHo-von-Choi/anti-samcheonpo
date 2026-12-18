@@ -32,6 +32,7 @@ func (s *Session) restoreHistory() error {
 		if s.Agent == "codex" && ev.Execution != nil && ev.Execution.CallID != "" {
 			ev.CallID = ev.Execution.CallID
 			s.byTool[ev.CallID] = ev
+			s.trackCodexProcess(ev)
 			if s.codexPosted == nil {
 				s.codexPosted = map[string]bool{}
 			}

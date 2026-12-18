@@ -24,6 +24,7 @@ jobs:
         run: |
           python3 scripts/check-repository-paths.py
           python3 scripts/check-doc-links.py
+          python3 -m unittest discover -s scripts -p test_audit_perf.py
           test -z "$(gofmt -l cmd internal plugins)"
 
   deepagents-sdk:

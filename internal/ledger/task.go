@@ -83,6 +83,30 @@ func (d *DB) SaveTaskRevision(task intent.Task, r intent.Revision, links ...inte
 	return commit()
 }
 
+func (d *DB) IntentHistory(task string) ([]intent.Revision, error) {
+	rows, err := d.Query("SELECT payload FROM intent_revision WHERE task_id=? ORDER BY revision", task)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var revisions []intent.Revision
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var r intent.Revision
+		if err := json.Unmarshal([]byte(raw), &r); err != nil {
+			return nil, err
+		}
+		if err := r.Validate(); err != nil {
+			return nil, err
+		}
+		revisions = append(revisions, r)
+	}
+	return revisions, rows.Err()
+}
+
 func (d *DB) LatestIntent(taskID string) (intent.Revision, error) {
 	var payload string
 	var r intent.Revision

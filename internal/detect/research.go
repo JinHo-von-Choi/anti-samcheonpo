@@ -4,13 +4,12 @@ import (
 	"fmt"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/event"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/fp"
-	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/intent"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/research"
 )
 
 func (e *Engine) observeResearchProgress(ev *event.Event) {
 	goal := e.LatestRequest()
-	if !intent.ResearchRequest(goal) {
+	if !e.classifyRequest().research {
 		e.Research = nil
 		return
 	}

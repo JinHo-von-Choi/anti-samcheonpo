@@ -6,7 +6,7 @@ type usagePart struct{ tokens, unpriced, waste, wasteTokens, fresh int64 }
 
 type usageCache struct {
 	count                                      int
-	progress                                   int64
+	progress, maxSeq                           int64
 	parts                                      map[*event.Event]usagePart
 	dirty                                      map[*event.Event]bool
 	tokens, unpriced, waste, wasteTokens, idle int64
@@ -27,7 +27,8 @@ func (s *State) invalidateUsage(ev *event.Event) {
 
 // UsageSummary incrementally incorporates appended observations and invalidated
 // late usage/waste classifications. Caller must serialize with engine mutation.
-// Unchanged reads are O(1); changing the progress boundary recomputes idle tokens.
+// A progress event at the highest observed sequence resets idle usage in O(1).
+// Late and out-of-order progress can leave newer tokens to recount.
 func (s *State) UsageSummary() (tokens, unpriced, waste, idle int64) {
 	c := s.refreshUsage()
 	return c.tokens, c.unpriced, c.waste, c.idle
@@ -63,6 +64,7 @@ func (s *State) refreshUsage() *usageCache {
 		c.parts[ev] = next
 	}
 	for _, ev := range s.Events[c.count:] {
+		c.maxSeq = max(c.maxSeq, ev.Seq)
 		update(ev)
 	}
 	c.count = len(s.Events)
@@ -74,9 +76,11 @@ func (s *State) refreshUsage() *usageCache {
 	}
 	if c.progress != s.LastProgress {
 		c.idle = 0
-		for ev, part := range c.parts {
-			if ev.Seq > s.LastProgress {
-				c.idle += part.tokens
+		if s.LastProgress < c.maxSeq {
+			for ev, part := range c.parts {
+				if ev.Seq > s.LastProgress {
+					c.idle += part.tokens
+				}
 			}
 		}
 		c.progress = s.LastProgress

@@ -56,7 +56,7 @@ func (e *Engine) abandonedVerification(msg *event.Event, unmet []string) *Signal
 	if st.lastProdPath == "" || userStopRe.MatchString(e.LatestRequest()) || intent.IsCancellation(e.LatestRequest()) {
 		return nil
 	}
-	if intent.ResearchRequest(e.LatestRequest()) && st.lastProdWriteSeq < st.lastPromptSeq {
+	if e.classifyRequest().research && st.lastProdWriteSeq < st.lastPromptSeq {
 		return nil
 	}
 	if e.Contract != nil && e.Contract.Explore {
@@ -155,8 +155,9 @@ func (e *Engine) noteExercise(ev *event.Event) {
 	if cmd == "" {
 		cmd = ev.Cmd
 	}
+	scope := verification.ParseCoverage(cmd)
 	for p := range e.St.prodPaths {
-		if verification.CoversPathAt(cmd, p, e.Root, ev.Dir) {
+		if scope.CoversAt(p, e.Root, ev.Dir) {
 			e.St.lastExercise = ev
 			return
 		}

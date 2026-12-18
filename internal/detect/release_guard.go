@@ -2,6 +2,7 @@ package detect
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -249,24 +250,30 @@ func (e *Engine) VerifiedSince(seq int64) bool {
 		// A positive change boundary without its paths is missing evidence.
 		return seq <= 0 && e.passedSince(seq, "")
 	}
-	for p := range e.St.prodPaths {
-		write := int64(-1)
-		var lastWrite *event.Event
-		for _, ev := range e.St.Events {
-			if ev.Category == event.CatProduce && !ev.IsError {
-				for _, changed := range ev.Paths {
-					if changed == p {
-						write = ev.Seq
-						lastWrite = ev
-					}
+	// The last successful write in observation order sets each path's
+	// verification boundary, even when tool results arrive out of order.
+	writes := make(map[string]*event.Event, len(e.St.prodPaths))
+	for _, ev := range e.St.Events {
+		if ev.Category == event.CatProduce && !ev.IsError {
+			for _, changed := range ev.Paths {
+				if e.St.prodPaths[changed] {
+					writes[changed] = ev
 				}
 			}
 		}
-		if lastWrite != nil && !lastWrite.TS.IsZero() && lastWrite.TS.Before(e.VerificationStart) {
-			continue
-		}
-		if write < 0 {
-			write = seq
+	}
+	var lastCheck, parsed *event.Event
+	var scope verification.Coverage
+	var passed bool
+	for p := range e.St.prodPaths {
+		write := seq
+		if last := writes[p]; last != nil {
+			if !last.TS.IsZero() && last.TS.Before(e.VerificationStart) {
+				continue
+			}
+			if last.Seq >= 0 {
+				write = last.Seq
+			}
 		}
 		covered := false
 		for i := len(e.St.Events) - 1; i >= 0; i-- {
@@ -274,24 +281,31 @@ func (e *Engine) VerifiedSince(seq int64) bool {
 			if ev.Seq <= write {
 				break
 			}
-			related := verification.CoversPathAt(cmdOf(ev), p, e.Root, ev.Dir)
+			if ev.ExitCode == nil || *ev.ExitCode < 0 || ev.Background || ev.Tool != event.ToolShell {
+				continue
+			}
+			var related bool
 			if o := ev.Verification; o != nil && o.Version == "observed-check/1" && o.Source == "host_tool_result" {
-				for _, observedPath := range o.RelatedPaths {
-					if observedPath == p {
-						related = true
-					}
+				// Only the live host had the original working directory. A
+				// restored summary cannot widen its sorted list of paths.
+				_, related = slices.BinarySearch(o.RelatedPaths, p)
+			} else {
+				if parsed != ev {
+					scope = verification.ParseCoverage(cmdOf(ev))
+					parsed = ev
 				}
+				related = scope.CoversAt(p, e.Root, ev.Dir)
 			}
 			if !related {
 				continue
 			}
-			if ev.ExitCode == nil || *ev.ExitCode < 0 || ev.Background || ev.Tool != event.ToolShell {
-				continue
+			// One suite can cover many paths. Only coverage depends on the path.
+			if lastCheck != ev {
+				lastCheck = ev
+				passed = !failing(ev) && !ev.IsError && len(ev.FailedTests) == 0 && !verification.EmptyTestRun(ev.Text) &&
+					(ev.Verification == nil || ev.Verification.State == "passed")
 			}
-			covered = !failing(ev) && !ev.IsError && len(ev.FailedTests) == 0 && !verification.EmptyTestRun(ev.Text)
-			if ev.Verification != nil && ev.Verification.State != "passed" {
-				covered = false
-			}
+			covered = passed
 			break
 		}
 		if !covered {

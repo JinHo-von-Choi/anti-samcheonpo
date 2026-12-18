@@ -98,6 +98,9 @@ func restraintEvalCmd() *cobra.Command {
 				excess += len(r.Excess)
 				missing += len(r.Missing)
 				fmt.Fprintf(w, lang.T("%-34s 넘침 %d  누락 %d\n"), r.Name, len(r.Excess), len(r.Missing))
+				if len(c.First) > 0 || len(c.Contradictions) > 0 {
+					fmt.Fprintf(w, lang.T("  첫 화면 누락 %d  모순 %d\n"), len(r.Late), len(r.Contradictions))
+				}
 			}
 			fmt.Fprintf(w, lang.T("사례 %d개: 넘친 항목 %d개, 빠진 필수 항목 %d개\n"), len(cases), excess, missing)
 			return nil

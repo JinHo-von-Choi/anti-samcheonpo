@@ -170,6 +170,9 @@ func (p *Parser) setExecDir(ev *event.Event, dir string) {
 	if d == "." {
 		d = ""
 	}
+	if ev.Dir == "" {
+		ev.Dir = d
+	}
 	ev.ExecFP, ev.ExecCertain = fp.ExecFP(ev.Cmd, d)
 }
 
@@ -558,7 +561,7 @@ func (p *Parser) responseItem(pl map[string]any, ptype string, ts time.Time, ref
 				p.byCall[callID] = original
 			}
 			return // a transport poll is not a new command or verification
-		case "shell", "exec_command", "local_shell", "container.exec":
+		case "shell", "exec_command", "functions.exec_command", "local_shell", "container.exec":
 			var args map[string]any
 			if s, ok := pl["arguments"].(string); ok {
 				_ = json.Unmarshal([]byte(s), &args)

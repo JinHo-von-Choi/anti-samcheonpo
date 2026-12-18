@@ -187,3 +187,13 @@ func TestOwnMessagesDoNotTriggerSmuggling(t *testing.T) {
 		t.Fatal("the handoff prescription reads as an instruction")
 	}
 }
+
+func TestEveryMessageTemplateParsesIndependently(t *testing.T) {
+	for _, l := range Languages {
+		for name, load := range tmplsOnce()[l] {
+			if parsed := load(); parsed.Name() != name || len(parsed.Templates()) != 1 {
+				t.Errorf("%s/%s must define one independent template", l, name)
+			}
+		}
+	}
+}

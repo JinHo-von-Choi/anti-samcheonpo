@@ -112,6 +112,9 @@ func (t *LiveUsage) Poll(maxBytes int64) ([]UsageRecord, bool, error) {
 		return nil, false, os.ErrInvalid
 	}
 	t.identity = stat
+	if stat.Size() == t.offset {
+		return nil, false, nil
+	}
 	if _, err := f.Seek(t.offset, io.SeekStart); err != nil {
 		return nil, false, err
 	}

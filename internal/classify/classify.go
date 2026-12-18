@@ -333,6 +333,9 @@ func IsTestPath(p string) bool {
 		}
 	}
 	name := parts[len(parts)-1]
+	if !strings.Contains(name, "test") && !strings.Contains(name, "Test") && !strings.Contains(name, ".spec.") {
+		return false
+	}
 	for _, pat := range testFilePatterns {
 		if ok, _ := path.Match(pat, name); ok {
 			return true

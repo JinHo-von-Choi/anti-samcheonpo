@@ -69,6 +69,9 @@ func (s *Session) takeAnchor(canInject bool) string {
 // did not finish. A limit stated once in an early message is the first
 // thing a compacted conversation loses. Called with s.mu held.
 func (s *Session) userLimits(info *hookclient.ContractAnchorInfo) {
+	if s.currentBoundary() != freeAction || s.impact.waiting() {
+		info.Forbidden = appendOnce(info.Forbidden, s.pick("중단·승인 대기 작업 재개", "resuming paused or unapproved work"))
+	}
 	for _, d := range s.book.Items {
 		if d.Forbidden && d.State != alignment.StateWithdrawn {
 			info.Forbidden = appendOnce(info.Forbidden, s.itemText(d.Action, d.Target))

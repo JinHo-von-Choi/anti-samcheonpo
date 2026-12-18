@@ -1,17 +1,17 @@
 package codex
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
-	"io"
 	"os"
 	"time"
 
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/adapter"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/adapter/claude"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/cost"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/event"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/fp"
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/verification"
 )
 
 // Tracker follows a growing rollout file during a live session: token usage
@@ -25,6 +25,8 @@ type Tracker struct {
 	Quota        *cost.Quota
 	last         tokenUsage
 	Exits        map[string]int
+	changedExits []string
+	EmptyChecks  map[string]bool
 	ExitEvidence map[string]event.Execution
 	buf          []byte
 }
@@ -37,6 +39,14 @@ func NewTracker(path string) *Tracker {
 	return t
 }
 
+// TakeExitChanges returns newly completed call IDs, including completions
+// read while opening a resumed session. Exits retains results for early arrivals.
+func (t *Tracker) TakeExitChanges() []string {
+	ids := t.changedExits
+	t.changedExits = nil
+	return ids
+}
+
 // Poll reads new complete lines and returns usage deltas in order.
 func (t *Tracker) Poll() ([]event.Usage, error) {
 	f, err := os.Open(t.Path)
@@ -44,10 +54,10 @@ func (t *Tracker) Poll() ([]event.Usage, error) {
 		return nil, err
 	}
 	defer f.Close()
-	if _, err := f.Seek(t.Offset, io.SeekStart); err != nil {
+	rd, err := adapter.TranscriptReader(f, t.Offset)
+	if err != nil || rd == nil {
 		return nil, err
 	}
-	rd := bufio.NewReaderSize(f, 1<<20)
 	var out []event.Usage
 	for {
 		line, err := claude.ReadLine(rd, &t.buf)
@@ -96,20 +106,43 @@ func (t *Tracker) feed(line []byte) (event.Usage, bool) {
 		return event.Usage{In: max(0, d.In-d.Cached), CacheRead: max(0, d.Cached), CacheWrite: max(0, d.CacheW), Out: max(0, d.Out), Model: t.Model}, true
 	case bytes.Contains(line, bItemCompleted) && bytes.Contains(line, bCmdExec):
 		var r struct {
+			Type      string    `json:"type"`
 			Timestamp time.Time `json:"timestamp"`
 			Payload   struct {
+				Type string `json:"type"`
 				Item struct {
+					Type     string `json:"type"`
+					Output   string `json:"aggregated_output"`
+					Stdout   string `json:"stdout"`
+					Stderr   string `json:"stderr"`
 					ID       string `json:"id"`
 					ExitCode *int   `json:"exit_code"`
 				} `json:"item"`
 			} `json:"payload"`
 		}
-		if json.Unmarshal(line, &r) == nil && r.Payload.Item.ID != "" && r.Payload.Item.ExitCode != nil {
+		if json.Unmarshal(line, &r) == nil && r.Type == "event_msg" && r.Payload.Type == "item_completed" && r.Payload.Item.Type == "CommandExecution" && r.Payload.Item.ID != "" && r.Payload.Item.ExitCode != nil {
 			if t.Exits == nil {
 				t.Exits = map[string]int{}
 			}
 			if t.ExitEvidence == nil {
 				t.ExitEvidence = map[string]event.Execution{}
+			}
+			it := r.Payload.Item
+			output := it.Output
+			if output == "" {
+				output = it.Stdout + "\n" + it.Stderr
+			}
+			empty := *it.ExitCode == 0 && verification.EmptyTestRun(output)
+			if code, seen := t.Exits[it.ID]; !seen || code != *it.ExitCode || t.EmptyChecks[it.ID] != empty {
+				t.changedExits = append(t.changedExits, it.ID)
+			}
+			if empty {
+				if t.EmptyChecks == nil {
+					t.EmptyChecks = map[string]bool{}
+				}
+				t.EmptyChecks[it.ID] = true
+			} else {
+				delete(t.EmptyChecks, it.ID)
 			}
 			t.Exits[r.Payload.Item.ID] = *r.Payload.Item.ExitCode
 			t.ExitEvidence[r.Payload.Item.ID] = event.Execution{State: "exited", ExitSource: "rollout", CallID: r.Payload.Item.ID, ObservedAt: r.Timestamp, SourceDigest: fp.Hash(string(line))}

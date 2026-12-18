@@ -145,6 +145,16 @@ func diagnose(agent, project, exe, db string, probe func(string) string, ping fu
 		add("hook_shape", "warning", lang.T("데몬이 받은 훅 형식이 달라 관찰 전용으로 낮춤: ")+reason+lang.T(". 에이전트 업데이트로 훅이 바뀐 것으로 보이며 삼천포 업데이트가 필요함"))
 	}
 	add("capabilities", "ok", capabilityText(caps))
+	effects := lang.T("사전 차단 불가. 전달된 호출과 결과만 관찰")
+	if caps.BlockPre {
+		effects = lang.T("인식한 중대 변경은 실행 전 승인 필요. 자원 예약은 같은 원장에 한정")
+	}
+	if caps.UserMessage {
+		effects += lang.T(" · 사용자 메시지 지원")
+	} else {
+		effects += lang.T(" · 사용자 메시지 미지원")
+	}
+	add("effects", "ok", effects)
 	exitPath, advicePath := adapter.EvidencePaths(agent, caps)
 	add("hook_evidence", "ok", fmt.Sprintf("result source: %s · advice path: %s", exitPath, advicePath))
 	if ping() {

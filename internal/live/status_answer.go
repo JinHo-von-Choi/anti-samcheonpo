@@ -90,7 +90,7 @@ func (s *Session) statusAnswer(msg *event.Event, gated bool) []detect.Signal {
 }
 
 func statusAnswerSignals(request, text string, seq int64, noTools bool) []detect.Signal {
-	if !statusAsk(request) {
+	if !statusAsk(request) || decisionNeeded(text) {
 		return nil
 	}
 	if strings.HasPrefix(strings.TrimSpace(text), "API Error") {

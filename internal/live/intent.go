@@ -26,7 +26,22 @@ func (s *Session) restoreIntent() error {
 	}
 	s.task, s.intentRevision, s.taskLink = &task, &revision, &link
 	s.parser.Session.TaskID, s.parser.Session.TaskRevision = task.ID, revision.Number
+	if err := s.loadRefusals(); err != nil {
+		return err
+	}
 	s.firstPrompt = revision.Goal
+	history, err := s.db.IntentHistory(task.ID)
+	if err != nil {
+		return err
+	}
+	for _, r := range history {
+		if r.Source.Origin == intent.User {
+			s.applyBoundary(r.Message, r.Source.At)
+		}
+	}
+	if revision.Kind == intent.Cancelled {
+		s.boundary = halt
+	}
 	return nil
 }
 

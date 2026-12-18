@@ -85,6 +85,9 @@ func (s *Session) correctionsAtStop(msg *event.Event) []detect.Signal {
 		case r.Kind == correction.KindRequire:
 			broken = detect.IsCompletionClaim(msg.Text) && s.producedSince(s.lastRequestSeq) && !s.didAction(r.Action)
 		case r.Kind == correction.KindTurnEnd:
+			if s.protectStop(msg.Text) {
+				continue
+			}
 			// the same reading as the turn-end check, as a rule the user
 			// gave: a stop with open to-do items, or a question that asks
 			// for what the agent can find or decide

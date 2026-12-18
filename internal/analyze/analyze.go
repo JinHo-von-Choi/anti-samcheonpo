@@ -204,27 +204,15 @@ func formatOK(s *event.Session) bool {
 
 // virtualWS computes retrospective workspace fingerprints.
 func virtualWS(evs []*event.Event) {
-	files := map[string]string{}
-	var marks []string
-	cur := fp.MapFP(files, marks)
+	var ws fp.Workspace
+	cur := ws.Apply(nil, nil, "")
 	for _, ev := range evs {
 		ev.WSBefore = cur
-		changed := false
-		for p, h := range ev.WriteHashes {
-			files[p] = h
-			changed = true
-		}
-		for _, p := range ev.Deleted {
-			delete(files, p)
-			changed = true
-		}
+		var marker string
 		if ev.Tool == event.ToolShell && ev.Mutating && len(ev.WriteHashes) == 0 {
-			marks = append(marks, fmt.Sprintf("shell_mutation:%d", ev.Seq))
-			changed = true
+			marker = fmt.Sprintf("shell_mutation:%d", ev.Seq)
 		}
-		if changed {
-			cur = fp.MapFP(files, marks)
-		}
+		cur = ws.Apply(ev.WriteHashes, ev.Deleted, marker)
 		ev.WSAfter = cur
 	}
 }

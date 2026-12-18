@@ -34,6 +34,11 @@ func boundedPatch(lines []string) []string {
 	return lines
 }
 
+type constraintCache struct {
+	goal  string
+	items []alignment.Constraint
+}
+
 func (e *Engine) observeRequirementChanges(ev *event.Event, sigs *[]Signal) {
 	if e.Restoring || ev.Kind != event.KindTool || ev.IsError || ev.Category != event.CatProduce {
 		return
@@ -50,7 +55,10 @@ func (e *Engine) observeRequirementChanges(ev *event.Event, sigs *[]Signal) {
 	if goal == "" && e.Accepted && e.Contract != nil {
 		goal = e.Contract.Goal
 	}
-	constraints := alignment.Constraints(goal)
+	if e.goalConstraints.goal != goal {
+		e.goalConstraints = constraintCache{goal: goal, items: alignment.Constraints(goal)}
+	}
+	constraints := e.goalConstraints.items
 	if len(constraints) == 0 {
 		return
 	}

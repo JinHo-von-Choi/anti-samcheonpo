@@ -3,6 +3,7 @@ package detect
 import (
 	"fmt"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -77,11 +78,28 @@ func (e *Engine) trackQuality(ev *event.Event) {
 			q.uiPaths[p] = true
 			q.lastUISeq = ev.Seq
 		}
-		if !classify.IsTestPath(p) {
+		if !classify.IsTestPath(p) && reviewable(e.Root, p) {
 			q.codeLines += ev.AddedLines[p] + ev.RemovedLines[p]
 			q.lastCodeSeq = ev.Seq
 		}
 	}
+}
+
+// Only paths inside this worktree can contribute to a local critique.
+func reviewable(root, name string) bool {
+	if root == "" {
+		return true
+	}
+	if !filepath.IsAbs(name) {
+		name = filepath.Join(root, name)
+	}
+	rel, err := filepath.Rel(root, name)
+	return err == nil && filepath.IsLocal(rel)
+}
+
+func (e *Engine) NeedsCritique(minLines int) bool {
+	q := &e.St.mar.quality
+	return q.codeLines > 0 && q.codeLines >= minLines && q.critiqueSeq < q.lastCodeSeq && !q.blocked[RuleCritique]
 }
 
 // QualityNext returns what keeps this turn from ending, each reason at most

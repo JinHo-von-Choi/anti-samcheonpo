@@ -16,12 +16,13 @@ import (
 // tree that has a budget with one SwarmGovernor. A session with no lineage is
 // its own tree and is never blocked here.
 type swarmRegistry struct {
-	mu       sync.Mutex
-	parent   map[string]string // child -> parent
-	includes map[string]bool   // session whose usage already includes its descendants
-	trees    map[string]*SwarmGovernor
-	limits   map[string]int64            // root -> limit in KRW
-	observed map[string]map[string]int64 // tree root -> cumulative session spend already attributed
+	mu              sync.Mutex
+	limitsBySession map[string]actionBoundary
+	parent          map[string]string // child -> parent
+	includes        map[string]bool   // session whose usage already includes its descendants
+	trees           map[string]*SwarmGovernor
+	limits          map[string]int64            // root -> limit in KRW
+	observed        map[string]map[string]int64 // tree root -> cumulative session spend already attributed
 }
 
 func (r *swarmRegistry) init() {

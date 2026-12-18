@@ -50,3 +50,27 @@ func TestOverlapsUsesTheEndOfABackgroundCompletion(t *testing.T) {
 		t.Fatalf("n=%d b=%+v", n, b.Verdicts)
 	}
 }
+
+func TestOverlapIndexReleasesUntimedAndKeepsFirstActivePeer(t *testing.T) {
+	at := time.Unix(100, 0)
+	makeRun := func(id string, sec, d int) *Result {
+		return overlapResult(id, "/w", heavyRunEv(1, "go test ./...", at.Add(time.Duration(sec)*time.Second), time.Duration(d)*time.Second))
+	}
+	var index OverlapIndex
+	if index.Add(makeRun("untimed", 1, 0), time.Second) {
+		t.Fatal("untimed analysis retained")
+	}
+	for _, r := range []*Result{makeRun("expired", 0, 5), makeRun("first", 1, 8), makeRun("second", 2, 20)} {
+		if !index.Add(r, time.Second) {
+			t.Fatal("missed heavy check")
+		}
+	}
+	target := makeRun("target", 5, 2)
+	index.Add(target, time.Second)
+	if n := index.Apply(); n != 3 || len(target.Verdicts) != 1 || target.Verdicts[0].Facts["other"] != "first" {
+		t.Fatalf("n=%d verdicts=%v", n, target.Verdicts)
+	}
+	if index.Apply() != 0 {
+		t.Fatal("repeated verdicts")
+	}
+}

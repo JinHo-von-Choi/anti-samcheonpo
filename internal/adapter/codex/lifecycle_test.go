@@ -75,3 +75,33 @@ func TestUnifiedExecPollUpdatesOriginalCommand(t *testing.T) {
 		t.Fatalf("poll duplicated command or lost failure: events=%d uses=%d paired=%d event=%+v", len(p.sess.Events), p.sess.ToolUses, p.sess.ToolUsesPaired, ev)
 	}
 }
+
+func TestFunctionCommandReplayKeepsDirectoryAndProcess(t *testing.T) {
+	p := &Parser{root: "/repo", sess: &event.Session{}, byCall: map[string]*event.Event{}}
+	at := time.Unix(123, 0)
+	p.responseItem(map[string]any{"name": "functions.exec_command", "call_id": "original", "arguments": `{"cmd":"go test ./...","workdir":"/repo/pkg"}`}, "function_call", at, "test")
+	p.responseItem(map[string]any{"call_id": "original", "output": "Process running with session ID 777"}, "function_call_output", at, "test")
+	p.responseItem(map[string]any{"name": "functions.write_stdin", "call_id": "wait", "arguments": `{"session_id":777,"chars":""}`}, "function_call", at, "test")
+	p.responseItem(map[string]any{"call_id": "wait", "output": "Process exited with code 0\nOutput:\nok"}, "function_call_output", at, "test")
+	ev := p.sess.Events[0]
+	if len(p.sess.Events) != 1 || ev.Dir != "pkg" || ev.Execution == nil || ev.Execution.CallID != "original" || ev.ExitCode == nil || *ev.ExitCode != 0 {
+		t.Fatalf("lost original execution: %+v", ev)
+	}
+}
+
+func TestExitChangesAreConsumedOnce(t *testing.T) {
+	var tracker Tracker
+	start := []byte(`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"early","exit_code":0,"aggregated_output":"ok pkg [no tests to run]"}}}`)
+	tracker.feed(start)
+	tracker.feed(start)
+	if got := tracker.TakeExitChanges(); len(got) != 1 || got[0] != "early" || !tracker.EmptyChecks["early"] {
+		t.Fatalf("exit changes %v", got)
+	}
+	if _, ok := tracker.Exits["early"]; !ok || len(tracker.TakeExitChanges()) > 0 {
+		t.Fatal("early exit lost or replayed")
+	}
+	tracker.feed([]byte(`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"early","exit_code":1}}}`))
+	if len(tracker.TakeExitChanges()) != 1 || tracker.Exits["early"] != 1 || tracker.EmptyChecks["early"] {
+		t.Fatal("correction missing")
+	}
+}

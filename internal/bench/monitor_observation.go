@@ -3,13 +3,14 @@ package bench
 import "github.com/JinHo-von-Choi/anti-samcheonpo/internal/ledger"
 
 type observedMonitorActions struct {
-	PrintedStopHolds int `json:"printed_stop_holds"`
-	UserReproaches   int `json:"user_reproaches"`
+	TargetDeliveries *int `json:"target_deliveries,omitempty"`
+	PrintedStopHolds int  `json:"printed_stop_holds"`
+	UserReproaches   int  `json:"user_reproaches"`
 }
 
 // An empty daemon ledger is not evidence that a trial was monitored. Read the
 // agent's exact session after shutdown, independently of monitor token cost.
-func monitorObservation(path, session string) (events, delivered int, actions *observedMonitorActions, problem string) {
+func monitorObservation(path, session, target string) (events, delivered int, actions *observedMonitorActions, problem string) {
 	db, err := ledger.OpenReadOnly(path)
 	if err != nil {
 		return 0, 0, nil, err.Error()
@@ -29,6 +30,13 @@ func monitorObservation(path, session string) (events, delivered int, actions *o
 		Scan(&delivered, &actions.PrintedStopHolds, &actions.UserReproaches)
 	if err != nil {
 		return events, 0, nil, err.Error()
+	}
+	if target != "" {
+		var count int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM intervention WHERE session_id=? AND rule=? AND delivery_state='delivered'`, session, target).Scan(&count); err != nil {
+			return events, delivered, nil, err.Error()
+		}
+		actions.TargetDeliveries = &count
 	}
 	return events, delivered, actions, ""
 }

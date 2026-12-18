@@ -8,75 +8,77 @@ import (
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/pathnorm"
 )
 
-// CoversPathAt resolves the target in the command's actual working directory.
-// A recursive suite in an unrelated subdirectory cannot cover the project.
-func CoversPathAt(command, changed, root, dir string) bool {
-	if root == "" {
-		root = "."
-	}
-	if !pathnorm.IsAbs(changed) {
-		changed = filepath.Join(root, changed)
-	}
-	if dir == "" {
-		dir = root
-	} else if !pathnorm.IsAbs(dir) {
-		dir = filepath.Join(root, dir)
-	}
-	rel, err := filepath.Rel(dir, changed)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return false
-	}
-	return CoversPath(command, filepath.ToSlash(rel))
-}
-
 // judgedPrograms are the programs CoversPath relates to changed paths.
 var judgedPrograms = map[string]bool{"go": true, "pytest": true, "pytest-3": true, "python": true, "python3": true, "node": true, "ruby": true, "cargo": true, "npm": true, "pnpm": true, "yarn": true, "bun": true}
 
-// Judges reports whether CoversPath can relate the command to a changed path
-// at all. When it cannot (a build tool it does not model, shell composition),
-// its "false" means "unknown", not "unrelated".
-func Judges(command string) bool {
+// Coverage holds only command scope. Success and the current file revision
+// are evaluated separately for each result.
+type Coverage struct {
+	program, command string
+	args, targets    []string
+}
+
+func fields(command string) []string {
 	if strings.ContainsAny(command, ";|&`\n<>") || strings.Contains(command, "$(") {
-		return false
+		return nil
 	}
 	f := strings.Fields(command)
-	for len(f) > 0 && strings.Contains(f[0], "=") {
+	for len(f) > 0 && assignment(f[0]) {
 		f = f[1:]
 	}
+	if len(f) > 0 && path.Base(f[0]) == "env" {
+		f = f[1:]
+		for len(f) > 0 && assignment(f[0]) {
+			f = f[1:]
+		}
+	}
+	return f
+}
+
+func assignment(s string) bool {
+	name, _, found := strings.Cut(s, "=")
+	if !found || name == "" {
+		return false
+	}
+	for i, c := range name {
+		if !(c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || i > 0 && c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// Judges reports whether a command's scope can be related to changed paths.
+func Judges(command string) bool {
+	f := fields(command)
 	return len(f) > 0 && judgedPrograms[path.Base(f[0])]
 }
 
-// CoversPath is a conservative relationship, not proof of test quality. Unknown
-// scripts, shell composition, package aliases and selectors require explicit
-// accepted checks. A path merely appearing in echo/cat is not verification.
-func CoversPath(command, changed string) bool {
-	if strings.ContainsAny(command, ";|&`\n<>") || strings.Contains(command, "$(") {
-		return false
+// ParseCoverage parses a single command without interpreting shell composition.
+func ParseCoverage(command string) Coverage {
+	f := fields(command)
+	if len(f) == 0 {
+		return Coverage{}
 	}
-	f := strings.Fields(command)
-	for len(f) > 0 && strings.Contains(f[0], "=") {
-		f = f[1:]
-	}
-	if len(f) < 1 {
-		return false
-	}
-	program := path.Base(f[0])
-	args := f[1:]
-	for _, arg := range args {
-		switch strings.SplitN(arg, "=", 2)[0] {
+	c := Coverage{program: path.Base(f[0]), command: command, args: f[1:]}
+	for _, arg := range c.args {
+		name, _, _ := strings.Cut(arg, "=")
+		switch name {
 		case "-list", "--collect-only", "--list", "--no-run", "--help", "-h":
-			return false
+			return Coverage{}
 		}
 	}
-	p := strings.TrimPrefix(path.Clean(changed), "./")
-	dir := path.Dir(p)
-	switch program {
+	if (c.program == "python" || c.program == "python3") && len(c.args) >= 2 && c.args[0] == "-m" && c.args[1] == "pytest" {
+		c.program = "pytest"
+		c.args = c.args[2:]
+	}
+	args := c.args
+	switch c.program {
 	case "go":
 		if len(args) < 1 || args[0] != "test" && args[0] != "vet" && args[0] != "build" {
-			return false
+			return Coverage{}
 		}
 		args = args[1:]
-		targets := []string{}
 		for i := 0; i < len(args); i++ {
 			a := args[i]
 			if strings.HasPrefix(a, "-") {
@@ -88,12 +90,75 @@ func CoversPath(command, changed string) bool {
 				}
 				continue
 			}
-			targets = append(targets, strings.TrimPrefix(a, "./"))
+			c.targets = append(c.targets, strings.TrimPrefix(a, "./"))
 		}
-		if len(targets) == 0 {
-			targets = []string{"."}
+		if len(c.targets) == 0 {
+			c.targets = []string{"."}
 		}
-		for _, t := range targets {
+	case "pytest", "pytest-3":
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if strings.HasPrefix(a, "-") {
+				if a == "-k" || a == "-m" || a == "-c" {
+					i++
+				}
+				continue
+			}
+			c.targets = append(c.targets, strings.TrimPrefix(beforeSelector(a), "./"))
+		}
+	}
+	return c
+}
+
+func beforeSelector(a string) string {
+	t, _, _ := strings.Cut(a, "::")
+	return t
+}
+
+// CoversPathAt resolves a changed path from the actual working directory.
+func CoversPathAt(command, changed, root, dir string) bool {
+	return ParseCoverage(command).CoversAt(changed, root, dir)
+}
+
+func (c Coverage) CoversAt(changed, root, dir string) bool {
+	if c.program == "" {
+		return false
+	}
+	if root == "" {
+		root = "."
+	}
+	if !pathnorm.IsAbs(changed) {
+		if dir == "" || dir == root && filepath.IsAbs(dir) {
+			rel := filepath.Clean(changed)
+			return !outside(rel) && c.covers(filepath.ToSlash(rel))
+		}
+		changed = filepath.Join(root, changed)
+	}
+	if dir == "" {
+		dir = root
+	} else if !pathnorm.IsAbs(dir) {
+		dir = filepath.Join(root, dir)
+	}
+	rel, err := filepath.Rel(dir, changed)
+	return err == nil && !outside(rel) && c.covers(filepath.ToSlash(rel))
+}
+
+func outside(rel string) bool {
+	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// CoversPath describes command scope, not evidence of a successful test.
+func CoversPath(command, changed string) bool {
+	return ParseCoverage(command).covers(changed)
+}
+
+func (c Coverage) covers(changed string) bool {
+	p := strings.TrimPrefix(path.Clean(changed), "./")
+	dir := path.Dir(p)
+	args := c.args
+	switch c.program {
+	case "go":
+		for _, t := range c.targets {
 			if t == "..." {
 				return strings.HasSuffix(p, ".go") || path.Base(p) == "go.mod" || path.Base(p) == "go.sum"
 			}
@@ -111,21 +176,10 @@ func CoversPath(command, changed string) bool {
 		if !strings.HasSuffix(p, ".py") {
 			return false
 		}
-		targets := []string{}
-		for i := 0; i < len(args); i++ {
-			a := args[i]
-			if strings.HasPrefix(a, "-") {
-				if a == "-k" || a == "-m" || a == "-c" {
-					i++
-				}
-				continue
-			}
-			targets = append(targets, strings.TrimPrefix(strings.Split(a, "::")[0], "./"))
-		}
-		if len(targets) == 0 {
+		if len(c.targets) == 0 {
 			return true
 		}
-		for _, t := range targets {
+		for _, t := range c.targets {
 			if t == p || t == dir || t == "." || strings.HasPrefix(p, t+"/") {
 				return true
 			}
@@ -136,14 +190,11 @@ func CoversPath(command, changed string) bool {
 				return strings.HasSuffix(p, ".py")
 			}
 		}
-		if len(args) > 1 && args[0] == "-m" && args[1] == "pytest" {
-			return CoversPath("pytest "+strings.Join(args[2:], " "), p)
-		}
 		if len(args) > 0 && strings.TrimPrefix(args[0], "./") == p {
 			return true
 		}
 	case "cargo":
-		if len(args) > 0 && (args[0] == "test" || args[0] == "check" || args[0] == "build") && !strings.Contains(command, " -p ") && !strings.Contains(command, "--package") {
+		if len(args) > 0 && (args[0] == "test" || args[0] == "check" || args[0] == "build") && !strings.Contains(c.command, " -p ") && !strings.Contains(c.command, "--package") {
 			return strings.HasSuffix(p, ".rs") || path.Base(p) == "Cargo.toml" || path.Base(p) == "Cargo.lock"
 		}
 	case "npm", "pnpm", "yarn", "bun":

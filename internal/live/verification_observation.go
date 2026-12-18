@@ -1,11 +1,12 @@
 package live
 
 import (
+	"sort"
+
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/detect"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/event"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/fp"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/verification"
-	"sort"
 )
 
 func (s *Session) observeVerification(ev *event.Event) {
@@ -24,31 +25,18 @@ func (s *Session) observeVerification(ev *event.Event) {
 			o.InputHash = r.InputHash
 		}
 	}
-	if detect.ExecutedVerify(ev) {
-		o.State = "passed"
-		if *ev.ExitCode != 0 || ev.IsError || len(ev.FailedTests) > 0 {
-			o.State = "failed"
-		}
-	}
-	if verification.EmptyTestRun(ev.Text) {
-		o.State = "empty_run"
-	}
-	if ev.ExitCode != nil && *ev.ExitCode != 0 && fp.DiagnoseFailure(*ev.ExitCode, ev.Text).External() {
-		o.State = "blocked_external"
-	}
 	if cmd == "" {
 		o.CommandHash = ""
 	}
-	if ev.Background {
-		o.State = "pending"
-	}
+	s.refreshCheckState(ev, o)
+	scope := verification.ParseCoverage(cmd)
 	seen := map[string]bool{}
 	for _, changed := range s.eng.St.Events {
 		if changed.Seq >= ev.Seq || changed.Category != event.CatProduce || changed.IsError {
 			continue
 		}
 		for _, p := range changed.Paths {
-			if verification.CoversPathAt(cmd, p, s.Root, ev.Dir) {
+			if !seen[p] && scope.CoversAt(p, s.Root, ev.Dir) {
 				seen[p] = true
 			}
 		}
@@ -58,4 +46,26 @@ func (s *Session) observeVerification(ev *event.Event) {
 	}
 	sort.Strings(o.RelatedPaths)
 	ev.Verification = o
+}
+
+// Keep the original command, working directory coverage and input hashes
+// when the host reports a process exit after the initial tool response.
+func (s *Session) refreshCheckState(ev *event.Event, o *verification.Observation) {
+	o.State = "unknown"
+	if detect.ExecutedVerify(ev) {
+		o.State = "passed"
+		if *ev.ExitCode != 0 || ev.IsError || len(ev.FailedTests) > 0 {
+			o.State = "failed"
+		}
+	}
+	if verification.EmptyTestRun(ev.Text) || s.cx != nil && s.cx.EmptyChecks[ev.CallID] {
+		o.State = "empty_run"
+	}
+	if ev.ExitCode != nil && *ev.ExitCode != 0 && fp.DiagnoseFailure(*ev.ExitCode, ev.Text).External() {
+		o.State = "blocked_external"
+	}
+
+	if ev.Background {
+		o.State = "pending"
+	}
 }

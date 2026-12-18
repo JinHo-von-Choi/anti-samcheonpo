@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/lang"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/analyze"
@@ -40,27 +41,60 @@ func (d *DB) ObservationOf(sessionID string) (analyze.Observation, error) {
 	return snap.Result.Observation, nil
 }
 
+// Encode bounded batches of sanitized events. The wire format remains
+// receiptSnapshot, including a null event list for an empty session.
 func encodeSnapshot(r *analyze.Result) ([]byte, error) {
-	snap := receiptSnapshot{Result: *r}
-	for _, ev := range r.Session.Events {
-		snap.Events = append(snap.Events, &event.Event{
-			SessionID: ev.SessionID, Seq: ev.Seq, TS: ev.TS, Kind: ev.Kind,
-			Verification: ev.Verification, RequirementChanges: ev.RequirementChanges,
-			ResultObserved: ev.ResultObserved, ResultObservation: ev.ResultObservation, ObservedStop: ev.ObservedStop, StopObservation: ev.StopObservation,
-			ShellChangeCandidates: ev.ShellChangeCandidates, ShellChangeReason: ev.ShellChangeReason,
-			Execution: ev.Execution,
-			Tool:      ev.Tool, RawTool: ev.RawTool, CmdFP: ev.CmdFP, Paths: ev.Paths,
-			WriteHashes: ev.WriteHashes, WSBefore: ev.WSBefore, WSAfter: ev.WSAfter,
-			ExitCode: ev.ExitCode, ErrFPs: ev.ErrFPs, FailedTests: ev.FailedTests,
-			ResultFP: ev.ResultFP, Usage: ev.Usage, CostMicroKRW: ev.CostMicroKRW,
-			Priced: ev.Priced, Category: ev.Category, Bucket: ev.Bucket,
-			Symptom: ev.Symptom, Estimated: ev.Estimated, Forced: ev.Forced,
-			Parent: ev.Parent, Basis: ev.Basis, Summary: ev.Summary, SourceRef: ev.SourceRef,
-			PromptOrigin: ev.PromptOrigin, ObservationFP: ev.ObservationFP, Requirements: ev.Requirements, Decisions: ev.Decisions, WorkProgress: ev.WorkProgress, BehaviorSelection: ev.BehaviorSelection, BehaviorContext: ev.BehaviorContext, BehaviorTarget: ev.BehaviorTarget, BehaviorResult: ev.BehaviorResult,
-			ExecFP: ev.ExecFP, ExecCertain: ev.ExecCertain, Background: ev.Background, Reliability: ev.Reliability,
-		})
+	events := r.Session.Events
+	if len(events) == 0 {
+		return json.Marshal(receiptSnapshot{Result: *r})
 	}
-	return json.Marshal(snap)
+	result, err := json.Marshal(r)
+	if err != nil {
+		return nil, err
+	}
+	const batch = 128
+	rows := make([]event.Event, min(len(events), batch))
+	var out []byte
+	for chunk := range slices.Chunk(events, batch) {
+		for i, ev := range chunk {
+			rows[i] = snapshotEvent(ev)
+		}
+		block, err := json.Marshal(rows[:len(chunk)])
+		if err != nil {
+			return nil, err
+		}
+		if out == nil {
+			// Cap the estimate when the first block has unusually large entries.
+			estimate := int(min(16<<20, int64(len(block)/len(chunk))*int64(len(events))))
+			out = make([]byte, 0, len(result)+estimate+64)
+			out = append(out, `{"result":`...)
+			out = append(out, result...)
+			out = append(out, `,"events":[`...)
+		} else {
+			out = append(out, ',')
+		}
+		out = append(out, block[1:len(block)-1]...)
+	}
+	return append(out, ']', '}'), nil
+}
+
+func snapshotEvent(ev *event.Event) event.Event {
+	return event.Event{
+		SessionID: ev.SessionID, Seq: ev.Seq, TS: ev.TS, Kind: ev.Kind,
+		Verification: ev.Verification, RequirementChanges: ev.RequirementChanges,
+		ResultObserved: ev.ResultObserved, ResultObservation: ev.ResultObservation, ObservedStop: ev.ObservedStop, StopObservation: ev.StopObservation,
+		ShellChangeCandidates: ev.ShellChangeCandidates, ShellChangeReason: ev.ShellChangeReason,
+		Execution: ev.Execution,
+		Tool:      ev.Tool, RawTool: ev.RawTool, CmdFP: ev.CmdFP, Paths: ev.Paths,
+		WriteHashes: ev.WriteHashes, WSBefore: ev.WSBefore, WSAfter: ev.WSAfter,
+		ExitCode: ev.ExitCode, ErrFPs: ev.ErrFPs, FailedTests: ev.FailedTests,
+		ResultFP: ev.ResultFP, Usage: ev.Usage, CostMicroKRW: ev.CostMicroKRW,
+		Priced: ev.Priced, Category: ev.Category, Bucket: ev.Bucket,
+		Symptom: ev.Symptom, Estimated: ev.Estimated, Forced: ev.Forced,
+		Parent: ev.Parent, Basis: ev.Basis, Summary: ev.Summary, SourceRef: ev.SourceRef,
+		PromptOrigin: ev.PromptOrigin, ObservationFP: ev.ObservationFP, Requirements: ev.Requirements, Decisions: ev.Decisions, WorkProgress: ev.WorkProgress, BehaviorSelection: ev.BehaviorSelection, BehaviorContext: ev.BehaviorContext, BehaviorTarget: ev.BehaviorTarget, BehaviorResult: ev.BehaviorResult,
+		ExecFP: ev.ExecFP, ExecCertain: ev.ExecCertain, Background: ev.Background, Reliability: ev.Reliability,
+	}
 }
 
 func (d *DB) snapshot(full string) (*analyze.Result, seal.Seal, error) {

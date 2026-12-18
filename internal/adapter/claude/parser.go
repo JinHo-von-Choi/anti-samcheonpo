@@ -30,7 +30,7 @@ import (
 // NormalizeTool maps Claude Code tool names to common names.
 func NormalizeTool(name string) string {
 	switch name {
-	case "Bash", "BashOutput", "PowerShell":
+	case "Bash", "BashOutput", "PowerShell", "exec_command", "functions.exec_command":
 		return event.ToolShell
 	case "Read":
 		return event.ToolRead
@@ -385,6 +385,9 @@ func (p *Parser) toolUse(b block, ts time.Time, ref string, side bool) *event.Ev
 	switch ev.Tool {
 	case event.ToolShell:
 		ev.Cmd = str("command")
+		if ev.Cmd == "" && (b.Name == "exec_command" || b.Name == "functions.exec_command") {
+			ev.Cmd = str("cmd")
+		}
 		ev.CmdNorm, ev.Dir = fp.NormalizeCmd(ev.Cmd)
 		ev.CmdFP = fp.CmdFP(ev.CmdNorm)
 		dir := p.shellDir()
@@ -393,6 +396,9 @@ func (p *Parser) toolUse(b block, ts time.Time, ref string, side bool) *event.Ev
 			if dir = p.rel(wd); dir == "." {
 				dir = ""
 			}
+		}
+		if ev.Dir == "" {
+			ev.Dir = dir
 		}
 		ev.ExecFP, ev.ExecCertain = fp.ExecFP(ev.Cmd, dir)
 		ev.Summary = "shell: " + trunc(ev.CmdNorm, 100)

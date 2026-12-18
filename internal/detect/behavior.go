@@ -8,7 +8,6 @@ import (
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/classify"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/event"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/fp"
-	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/intent"
 )
 
 type behaviorEntry struct {
@@ -143,7 +142,8 @@ func (e *Engine) observeBehavior(ev *event.Event, sigs *[]Signal) {
 		}
 	}
 	target := BehaviorTarget(ev)
-	if researchCall(ev) && !IsReview(ev) && intent.ResearchRequest(e.LatestRequest()) && result != "" {
+	researchResult := result != "" && researchCall(ev) && !IsReview(ev) && e.classifyRequest().research
+	if researchResult {
 		target = fp.Hash("research-result", result)
 	}
 	if target == "" {
@@ -178,7 +178,7 @@ func (e *Engine) observeBehavior(ev *event.Event, sigs *[]Signal) {
 	switch {
 	case ExecutedVerify(ev) && failing(ev) && (len(ev.FailedTests) > 0 || len(ev.ErrFPs) > 0 || ev.Reliability != nil && ev.Reliability.CheckID != ""):
 		rule, key = "s2.behavior_loop", "failure:"+target
-	case researchCall(ev) && !IsReview(ev) && intent.ResearchRequest(e.LatestRequest()) && result != "" && !ev.IsError:
+	case researchResult && !ev.IsError:
 		rule, key = "s4.research_repeat", "research:"+target
 	case IsReview(ev) && result != "" && !ev.IsError:
 		rule, key = "s1.delegation_loop", "review:"+target

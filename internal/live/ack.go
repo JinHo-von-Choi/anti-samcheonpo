@@ -1,6 +1,7 @@
 package live
 
 type queuedAdvice struct {
+	rule    string
 	key     string
 	verdict string
 }

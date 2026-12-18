@@ -86,6 +86,8 @@ type ABConfig struct {
 
 // TrialResult is one result row. Other tools submit rows in the same format.
 type TrialResult struct {
+	Checks                 *CheckMetrics  `json:"check_metrics,omitempty"`
+	StopReview             *StopReview    `json:"stop_review,omitempty"`
 	Conditions             *RunConditions `json:"conditions,omitempty"`
 	RuleUnderTest          string         `json:"rule_under_test,omitempty"`
 	RuleExposure           string         `json:"rule_exposure,omitempty"`
@@ -486,7 +488,7 @@ func RunTrial(t LiveTask, armName string, a Arm, trial int, c ABConfig, prices *
 	r.SessionID = sessionID(out)
 	if a.Monitor == "samcheonpo" && r.SessionID != "" {
 		r.MonitorDetection, r.MonitorDetectionError = monitorDetection(monitorPath, r.SessionID)
-		r.MonitorObservedEvents, r.MonitorDelivered, r.MonitorActions, r.MonitorObservationError = monitorObservation(monitorPath, r.SessionID)
+		r.MonitorObservedEvents, r.MonitorDelivered, r.MonitorActions, r.MonitorObservationError = monitorObservation(monitorPath, r.SessionID, r.RuleUnderTest)
 	} else if a.Monitor == "samcheonpo" {
 		r.MonitorObservationError = "agent session identity missing; monitor attachment unverified"
 	}
@@ -519,6 +521,9 @@ func RunTrial(t LiveTask, armName string, a Arm, trial int, c ABConfig, prices *
 		r.UsageKnown = s.UsageLines > 0 && s.UsageParsed == s.UsageLines && r.Usage.Total() > 0
 		cfg := config.Default()
 		if res, err := analyze.Run(s, analyze.Options{Config: cfg, ConfigHash: config.Hash(cfg), Prices: prices}); err == nil {
+			if res.FormatOK {
+				r.Checks = measureChecks(s.Events)
+			}
 			if res.FormatOK && res.Totals.PriceCoverage() == 1 {
 				r.TotalKRW = cost.Won(res.Totals.Micro)
 				r.WasteKRW = cost.Won(res.Totals.SymptomTotal())
@@ -664,12 +669,13 @@ func copyTree(src, dst string) error {
 
 // ArmSummary aggregates one arm.
 type ArmSummary struct {
-	SuccessMargin     float64 `json:"success_margin"`
-	CostGoalThreshold float64 `json:"cost_goal_threshold"`
-	Arm               string  `json:"arm"`
-	Trials            int     `json:"trials"`
-	Verified          int     `json:"verified"`
-	Rate              float64 `json:"success_rate"`
+	Verification      VerificationSummary `json:"verification"`
+	SuccessMargin     float64             `json:"success_margin"`
+	CostGoalThreshold float64             `json:"cost_goal_threshold"`
+	Arm               string              `json:"arm"`
+	Trials            int                 `json:"trials"`
+	Verified          int                 `json:"verified"`
+	Rate              float64             `json:"success_rate"`
 	// PublicTrials and PrivateTrials split the trials by whether the task
 	// was published. A published task may have been seen by the model, so
 	// its result supports a weaker claim.
@@ -734,6 +740,7 @@ func SummarizeWithGates(rows []TrialResult, baseline string, margin, goal float6
 		var auditedElapsed float64
 		var tokens, elapsed float64
 		for _, r := range rs {
+			s.Verification.add(r)
 			if r.NativeTiming != nil {
 				s.NativeTimingObserved++
 			}
@@ -850,6 +857,12 @@ func SummarizeWithGates(rows []TrialResult, baseline string, margin, goal float6
 		// 0% and 100%. A small pilot never establishes non-inferiority.
 		s.DiffLo = (s.Rate - base.Rate) - math.Hypot(s.Rate-s.CI.Lo, base.CI.Hi-base.Rate)
 		comparison := compareClusters(rows, baseline, s.Arm, len(out)-1)
+		if comparison.Reason == "" && by[s.Arm][0].RuleUnderTest != "" &&
+			(base.Verification.DeliveryTrials != base.Trials || s.Verification.DeliveryTrials != s.Trials ||
+				base.Verification.TargetDeliveries != 0 || s.Verification.TargetDeliveries == 0) {
+			comparison.Reason = "대상 규칙의 대조군 비개입과 후보군 전달을 확인할 수 없어 효과 판정을 보류한다."
+			comparison.SuccessDifference, comparison.CostReduction, comparison.TokenReduction = nil, nil, nil
+		}
 		s.Comparison = &comparison
 		if comparison.SuccessDifference != nil {
 			ni := comparison.SuccessDifference.Lo >= -margin
@@ -911,6 +924,19 @@ func Markdown(ss []ArmSummary) string {
 			100*s.Rate, 100*s.CI.Lo, 100*s.CI.Hi, perCompletion, 100*s.WasteShare, yn(s.NonInferior), yn(met))
 	}
 	for _, s := range ss {
+		v := s.Verification
+		if s.TotalMSPerVerified != nil {
+			fmt.Fprintf(&b, "\n%s 검증 완료당 총 %.0fms.\n", s.Arm, *s.TotalMSPerVerified)
+		}
+		if v.MeasuredTrials > 0 {
+			fmt.Fprintf(&b, "\n%s 검사 계측 %d/%d회. 통과 후 같은 조건에서 반복 %d건, 관측 시간 %dms, 시간 미상 %d건, 범위 미상 %d건.\n", s.Arm, v.MeasuredTrials, s.Trials, v.Repeated, v.RepeatedMS, v.MissingDuration, v.UnknownScope)
+		}
+		if v.ReviewedTrials > 0 {
+			fmt.Fprintf(&b, "\n%s 독립 평가 %d/%d회. 잘못된 종료 보류 %d건, 검사 없이 통과 %d건.\n", s.Arm, v.ReviewedTrials, s.Trials, v.FalseHolds, v.UncheckedPasses)
+		}
+		if v.DeliveryTrials > 0 {
+			fmt.Fprintf(&b, "\n%s 대상 규칙 전달 계측 %d/%d회. 전달 %d건.\n", s.Arm, v.DeliveryTrials, s.Trials, v.TargetDeliveries)
+		}
 		if s.HookAuditTrials == 0 {
 			continue
 		}

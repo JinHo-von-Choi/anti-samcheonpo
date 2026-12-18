@@ -118,6 +118,11 @@ func (s *Session) onBackgroundResult(in HookInput) {
 	ev := bgrun.Completion(r.start, bgrun.Outcome{State: res.State, Failure: res.Failure, Exit: res.Exit, Text: res.Text, TaskID: res.TaskID, Source: "background_result"}, r.endedAt, time.Now())
 	ev.Basis = "live"
 	s.parser.AddEvent(ev)
+	if s.impact.active[r.start.CallID] != nil {
+		report := *ev
+		report.CallID = r.start.CallID
+		s.observeEffect(&report, in, ev.IsError || res.State == "failed")
+	}
 	s.noteVerify(ev)
 	s.mu.Unlock()
 	s.enqueue(ev, postWait)

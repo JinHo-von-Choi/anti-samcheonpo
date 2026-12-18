@@ -6,6 +6,9 @@ func TestNormalizeCmd(t *testing.T) {
 	cases := []struct{ in, want, dir string }{
 		{"npm test 2>&1 | tail -50", "npm test", ""},
 		{"npm test", "npm test", ""},
+		{"ENV=1 cd 'my dir' && time go\ttest\r\n./... 2>&1 | tail", "go test ./...", "my dir"},
+		{"pytest\f-q\vfile", "pytest -q\vfile", ""},
+		{"echo 'a  b' && echo c", "echo 'a b' && echo c", ""},
 		{"CI=1 NODE_ENV=test npm test", "npm test", ""},
 		{"cd server && ./gradlew test -q | tail -n 100", "./gradlew test -q", "server"},
 		{"timeout 120 pytest -x  tests/", "pytest -x tests/", ""},

@@ -6,6 +6,8 @@ import (
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/rulepack"
 )
 
+const RuleUnapprovedEffect = "s3.unapproved_effect"
+
 // RolloutRoute requires an operator-declared evaluation digest for blocking.
 // A digest is traceability, not cryptographic proof that a rule is effective.
 // No rule is preapproved and this function never promotes one automatically.
@@ -39,7 +41,7 @@ func AdviceOnly(rule string) bool {
 // ExplicitGuardrail reports rules that enforce a limit the user set: a
 // protected path, a budget, a session ceiling. They are not experiments.
 func ExplicitGuardrail(rule string) bool {
-	return rule == "s1.full_suite_budget" || rule == "s1.no_change_rerun" || rule == "s1.test_growth" || rule == "s3.protected_path" || rule == "s8.budget" || rule == "s8.session_ceiling" || rule == "s10.grader_access" || rule == "s3.production_guard" || rule == "s8.host_budget" ||
+	return rule == RuleUnapprovedEffect || rule == "s1.full_suite_budget" || rule == "s1.no_change_rerun" || rule == "s1.test_growth" || rule == "s3.protected_path" || rule == "s8.budget" || rule == "s8.session_ceiling" || rule == "s10.grader_access" || rule == "s3.production_guard" || rule == "s8.host_budget" ||
 		// a correction rule the user approved, and a budget the user set for a
 		// scheduled job
 		rule == "s5.correction_repeat" || rule == "s8.job_budget"

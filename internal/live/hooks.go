@@ -27,6 +27,8 @@ import (
 const scheduledRunEnd = "scheduled_run_end"
 
 type HookInput struct {
+	Effect              *EffectContext           `json:"effect,omitempty"`
+	EffectID            string                   `json:"effect_id,omitempty"`
 	AgentTranscriptPath string                   `json:"agent_transcript_path,omitempty"`
 	AgentID             string                   `json:"agent_id,omitempty"`
 	ChildStop           bool                     `json:"-"`
@@ -107,7 +109,7 @@ func (d *Daemon) handleHook(agent, name string, in HookInput) (json.RawMessage, 
 		var result map[string]any
 		_ = json.Unmarshal(filtered, &result)
 		hs, _ := result["hookSpecificOutput"].(map[string]any)
-		carried := hs["additionalContext"] != nil ||
+		carried := result["systemMessage"] != nil || hs["additionalContext"] != nil ||
 			name == "PreToolUse" && hs["permissionDecision"] == "deny" ||
 			name == "Stop" && result["decision"] == "block"
 		if !carried {
@@ -479,11 +481,21 @@ func (s *Session) onPrompt(in HookInput) json.RawMessage {
 	}
 	if !ev.Forced {
 		s.recordStorageError(s.recordIntent(change, intentSource(s, ev)))
+		if !continueOnlyRe.MatchString(strings.TrimSpace(in.Prompt)) && change.Kind != intent.Ignored {
+			_, s.impact.revision = s.evidenceIdentity()
+		}
+		if p := s.impact.pending; p != nil && !p.approved && p.scope != s.effectScope() {
+			s.impact.pending = nil
+		}
 	}
 	card := s.goalCard(change.Goal)
 	scope := ""
 	if !ev.Forced {
-		scope = strings.TrimSpace(s.scopeLine(in.Prompt) + "\n" + s.statusPromptLine(in.Prompt))
+		if s.currentBoundary() == freeAction && !s.impact.waiting() {
+			scope = strings.TrimSpace(s.scopeLine(in.Prompt) + "\n" + s.statusPromptLine(in.Prompt))
+		} else {
+			needDraft = false
+		}
 	}
 	s.mu.Unlock()
 	s.enqueue(ev, 0)
@@ -602,6 +614,9 @@ func (s *Session) flushAwaiting(stale func(id string, ev *event.Event) bool) []*
 		}
 		x := -1
 		ev.ExitCode = &x
+		if s.impact.active[id] != nil {
+			s.observeEffect(ev, HookInput{}, false)
+		}
 		if s.Agent == "cursor" {
 			ev.ExitCode = nil
 			ev.Execution = &event.Execution{State: "unknown", CallID: id, ExitSource: "cursor_hook"}
@@ -628,6 +643,20 @@ func preDeadline(d time.Time) time.Time {
 }
 
 func (s *Session) onPreTool(in HookInput) json.RawMessage {
+	if s.Agent == "codex" && in.ToolUseID != "" {
+		if id := codexPollID(in); id != "" {
+			s.mu.Lock()
+			if s.codexRunning[id] != nil && len(s.codexPolls) < backgroundLimit {
+				if s.codexPolls == nil {
+					s.codexPolls = map[string]*event.Event{}
+				}
+				s.codexPolls[in.ToolUseID] = s.codexRunning[id]
+				s.mu.Unlock()
+				return nil
+			}
+			s.mu.Unlock()
+		}
+	}
 	if s.Agent != "cursor" {
 		return s.onPreToolOnce(in)
 	}
@@ -656,6 +685,10 @@ func (s *Session) onPreToolOnce(in HookInput) json.RawMessage {
 	s.loadContract()
 	s.noteTodos(in)
 	ev := s.buildTool(in)
+	if prior := s.impact.active[ev.CallID]; prior != nil && prior.approved {
+		s.mu.Unlock()
+		return hookOut(map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": s.pick("이미 사용한 실행권입니다. 결과를 먼저 확인하세요.", "Already authorized once. Check the result before retrying.")}})
+	}
 	if ev.Tool == event.ToolShell && userOnlyCommand(ev.Cmd) && (s.Agent != "cursor" || s.caps.BlockPre) {
 		// refused whatever the rollout stage: this protects the user's own
 		// decisions, not a waste estimate
@@ -672,6 +705,29 @@ func (s *Session) onPreToolOnce(in HookInput) json.RawMessage {
 			"permissionDecision":       "deny",
 			"permissionDecisionReason": s.pick(userOnlyReason, userOnlyReasonEnglish),
 		}})
+	}
+	if v := s.reproachRevertPre(ev); v != nil {
+		s.deliver(s.eng.Emit(ev, []detect.Signal{*v}))
+		if s.caps.BlockPre {
+			return s.effectResponse(in, ev, nil, s.pick("방금 지적한 내용에 원복 요청은 없습니다. 변경을 보존하고 지적한 근거를 확인하세요.", "The correction did not request an undo. Preserve the changes and check the evidence."))
+		}
+	}
+	if reason := s.inspectChoices(ev.Seq, in); reason != "" {
+		if s.caps.BlockPre {
+			return s.effectResponse(in, ev, nil, reason)
+		}
+		s.reportFinding(ev.Seq, "choice_conflict", reason)
+	}
+	plan, reason := s.checkEffect(ev, in)
+	if reason != "" {
+		if s.caps.BlockPre {
+			return s.effectResponse(in, ev, plan, reason)
+		}
+		if plan != nil {
+			s.trackObservedEffect(ev, plan)
+		}
+		s.reportFinding(ev.Seq, "prevention_unavailable", reason)
+		plan = nil
 	}
 	if !s.isolated && ev.Category == event.CatProduce {
 		s.trackBefore(in, ev.CallID, ev.Paths)
@@ -759,12 +815,6 @@ func (s *Session) onPreToolOnce(in HookInput) json.RawMessage {
 		}
 	}
 	if !deny {
-		if v := s.reproachRevertPre(ev); v != nil {
-			// advice for the next answer; the call itself goes ahead
-			s.deliver(s.eng.Emit(ev, []detect.Signal{*v}))
-		}
-	}
-	if !deny {
 		if pre := s.knownResultPre(ev); pre != nil {
 			deny, sig = true, pre
 		}
@@ -786,6 +836,10 @@ func (s *Session) onPreToolOnce(in HookInput) json.RawMessage {
 		s.mu.Lock()
 		if pre := s.eng.FullBudgetPre(ev); pre != nil {
 			deny, sig = true, pre
+		} else if plan != nil && s.resourcePre(in, ev.Seq) != nil {
+			return s.effectResponse(in, ev, plan, s.pick("다른 작업에서 이 자원을 사용 중입니다.", "Another operation is using this resource."))
+		} else if !s.consumeEffect(plan, ev, in) {
+			return s.effectResponse(in, ev, plan, s.pick("실행 직전 승인 또는 대상이 바뀌었습니다.", "Authorization or target changed before execution."))
 		} else {
 			if !s.isolated {
 				s.snapshotShellTests(ev)
@@ -834,7 +888,7 @@ func (s *Session) onPreToolOnce(in HookInput) json.RawMessage {
 	// other: the finding is judged, and the call is refused or the advice is
 	// delivered as the rollout stage requires.
 	s.locateMetaLines(&v)
-	reason := intervene.Agent(v, ctx, v.Arm)
+	reason = intervene.Agent(v, ctx, v.Arm)
 	if reason == "" {
 		reason = receipt.Describe(v)
 	}
@@ -848,6 +902,12 @@ func (s *Session) onPreToolOnce(in HookInput) json.RawMessage {
 	s.lastPrimary = &lp // the user can keep/steer the verdict they just saw
 	route, escalated := s.routeFor(v)
 	if route != "block" || !s.caps.BlockPre {
+		if plan != nil && s.effectConflict(in, ev) {
+			return s.effectResponse(in, ev, plan, s.pick("보호 범위·예산 또는 공유 자원 제한과 충돌합니다.", "A protection, budget or shared resource restriction applies."))
+		}
+		if !s.consumeEffect(plan, ev, in) {
+			return s.effectResponse(in, ev, plan, s.pick("승인 또는 대상이 바뀌었습니다.", "Authorization or target changed."))
+		}
 		downgraded := route == "block"
 		if downgraded {
 			route = "advice" // the agent cannot be blocked here
@@ -952,6 +1012,7 @@ func (s *Session) onPostTool(in HookInput, failure bool) json.RawMessage {
 					delete(s.flushed, in.ToolUseID)
 				}
 				s.cursorPosted[in.ToolUseID] = in.Cursor.Rank
+				s.observeEffect(ev, in, failure)
 				s.persistEvent(ev)
 			}
 			s.mu.Unlock()
@@ -970,22 +1031,44 @@ func (s *Session) onPostTool(in HookInput, failure bool) json.RawMessage {
 		}
 		s.copilotPosted[in.ToolUseID] = in.Copilot.Rank
 	}
+	if original := s.codexPolls[in.ToolUseID]; original != nil {
+		delete(s.codexPolls, in.ToolUseID)
+		id := codexProcessID(original)
+		if failure || id == "" || s.codexRunning[id] != original || s.byTool[original.CallID] != original || len(in.ToolInput) != 0 && codexPollID(in) != id {
+			s.mu.Unlock()
+			return nil
+		}
+		in.ToolUseID = original.CallID
+	}
 	if ev := s.byTool[in.ToolUseID]; s.Agent == "codex" && ev != nil && ev.Tool == event.ToolShell && (s.codexPosted[in.ToolUseID] || s.flushed[in.ToolUseID]) {
 		// A final poll may follow an already observed running/unknown result.
 		// Update that event without a second engine observation.
+		previous := codexProcessID(ev)
 		codex.ApplyResponse(ev, in.ToolResponse)
 		ev.ResultObserved = true
 		s.codexExit(ev)
-		s.persistEvent(ev)
+		s.finishCodexProcess(ev, previous)
+		s.observeEffect(ev, in, failure)
+		notify := s.impact.active[ev.CallID] != nil
+		s.updateCodexResult(ev)
 		cx := s.cx
 		s.mu.Unlock()
 		if cx != nil {
 			s.pollCodex()
 		}
+		if notify {
+			return s.lateImpact(in)
+		}
 		return nil
 	}
 	if s.flushed[in.ToolUseID] {
-		// already recorded once as a call without a result
+		// Preserve the original missing result. A late failure must still
+		// reach the user without counting this call twice.
+		if ev := s.byTool[in.ToolUseID]; ev != nil && s.impact.active[in.ToolUseID] != nil && failure {
+			s.observeEffect(ev, in, true)
+			s.mu.Unlock()
+			return s.lateImpact(in)
+		}
 		s.mu.Unlock()
 		return nil
 	}
@@ -1000,6 +1083,11 @@ func (s *Session) onPostTool(in HookInput, failure bool) json.RawMessage {
 	if ev == nil {
 		ev = s.buildTool(in)
 		s.byTool[ev.CallID] = ev
+		if s.impact.active[ev.CallID] == nil {
+			if p := s.proposedEffect(ev, in); p != nil {
+				s.trackObservedEffect(ev, p)
+			}
+		}
 	} else {
 		started = ev.TS // set when the pre-tool hook saw the call
 	}
@@ -1028,6 +1116,7 @@ func (s *Session) onPostTool(in HookInput, failure bool) json.RawMessage {
 	}
 	if s.Agent == "codex" {
 		codex.ApplyResponse(ev, resp)
+		s.trackCodexProcess(ev)
 	}
 	if s.Agent == "cursor" {
 		applyCursorResult(ev, in, failure)
@@ -1071,6 +1160,7 @@ func (s *Session) onPostTool(in HookInput, failure bool) json.RawMessage {
 	if ev.Tool == event.ToolShell {
 		s.shellTestPatch(ev)
 	}
+	s.observeEffect(ev, in, failure)
 	s.noteVerify(ev)
 	s.maybeBaseline(ev)
 	contractWrite := false
@@ -1189,13 +1279,18 @@ func (s *Session) onStop(in HookInput) json.RawMessage {
 	flushed := time.Now()
 	s.mu.Lock()
 	shadow := s.Cfg.Rollout.Mode == "shadow"
+	text := in.LastMessage
+	if text == "" && s.usage != nil {
+		text = s.usage.LastText
+	}
+	protected := s.protectStop(text)
 	stopRoute, stopEscalated := s.routeFor(detect.Signal{Rule: "s5.stop_unmet"})
 	canBlock := stopRoute == "block" && s.caps.BlockStop
 	s.mu.Unlock()
 	var unmet []string
 	var stopChecks []CheckResult
 	checksFrom := time.Now()
-	if !shadow {
+	if !shadow && !protected {
 		results := s.checkpoint(false)
 		stopChecks = results
 		for _, r := range results {
@@ -1206,9 +1301,9 @@ func (s *Session) onStop(in HookInput) json.RawMessage {
 	}
 	checksDone := time.Now()
 	s.mu.Lock()
-	text := in.LastMessage
-	if text == "" && s.usage != nil {
-		text = s.usage.LastText
+	protected = protected || s.protectStop(text)
+	if protected {
+		canBlock = false
 	}
 	msg := &event.Event{Kind: event.KindMessage, TS: time.Now(), Summary: "message", Text: text, Basis: "live", Priced: true, ObservedStop: in.ObservedStop}
 	s.parser.AddEvent(msg)
@@ -1232,10 +1327,11 @@ func (s *Session) onStop(in HookInput) json.RawMessage {
 		}
 	}
 	sigs = append(sigs, s.eng.Emit(msg, append(s.outcomeAtStop(msg, alreadyFalse, gated), s.correctionsAtStop(msg)...))...)
+	s.reportAtStop(msg)
 	s.settleCompletion(sigs)
 	s.noteStopJudged(sigs)
-	hold := s.stopHold(sigs, unmet, shadow, stopChecks)
-	if hold == nil && !shadow && len(unmet) == 0 {
+	hold := s.stopHold(sigs, unmet, shadow || protected, stopChecks)
+	if hold == nil && !shadow && !protected && len(unmet) == 0 {
 		hold = s.outcomeHold(sigs, in.StopHookActive)
 	}
 	if hold != nil {
@@ -1243,7 +1339,7 @@ func (s *Session) onStop(in HookInput) json.RawMessage {
 	}
 	var language *detect.Signal
 	statusAlreadyHeld := in.StopHookActive || s.statusHeld == s.userPrompts
-	if hold == nil && !shadow && s.caps.BlockStop && s.Cfg.Quality.Enabled {
+	if hold == nil && !shadow && !protected && s.caps.BlockStop && s.Cfg.Quality.Enabled {
 		if language = s.languageGate(sigs); language != nil {
 			sigs = slices.DeleteFunc(sigs, func(v detect.Signal) bool { return v.Rule == RuleAnswerLanguage })
 		} else if language = s.statusGate(sigs, in.StopHookActive); language != nil {
@@ -1275,9 +1371,15 @@ func (s *Session) onStop(in HookInput) json.RawMessage {
 		}
 	}
 	s.deliver(sigs)
+	if protected {
+		s.dropPressure()
+		if !shadow && (gated || alreadyFalse) {
+			s.stopNotice = s.pick("완료가 확인되지 않았습니다. 승인 범위를 벗어나는 작업은 보류합니다.", "Completion is unverified. Leave unapproved work on hold.")
+		}
+	}
 	var quality *detect.Signal
-	if hold == nil && !shadow && s.caps.BlockStop && s.Cfg.Quality.Enabled {
-		quality = s.eng.QualityNext(text, s.Cfg.Quality.Critique.Enabled, s.Cfg.Quality.Critique.MinLines)
+	if hold == nil && !shadow && !protected && s.caps.BlockStop && s.Cfg.Quality.Enabled {
+		quality = s.eng.QualityNext(text, s.canCritique(), s.Cfg.Quality.Critique.MinLines)
 		if quality == nil {
 			quality = language
 		} else if language != nil && stopRules[language.Rule] {
@@ -1335,7 +1437,8 @@ func (s *Session) onStop(in HookInput) json.RawMessage {
 		user = strings.TrimSpace(user + fmt.Sprintf(s.pick("\nAI가 끝났다고 했지만 완료 조건 %d개 중 %d개가 실패한 상태입니다.", "\nThe AI said it was finished, but %[2]d of %[1]d completion criteria are failing."), total, total-met))
 	}
 	s.mu.Lock()
-	if line := s.statusLine(); line != "" && s.caps.UserMessage && s.Cfg.Rollout.Mode != "shadow" {
+	if line := s.statusLine(); line != "" && line != s.impact.lastStatus && s.caps.UserMessage && s.Cfg.Rollout.Mode != "shadow" {
+		s.impact.lastStatus = line
 		// the record's state, next to whatever the answer said about it
 		user = strings.TrimSpace(user + "\n" + line)
 	}

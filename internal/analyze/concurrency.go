@@ -55,19 +55,43 @@ func span(ev *event.Event) (time.Time, time.Time) {
 // pass over the sessions audited together. Runs with no recorded duration
 // occupy no time and are not judged.
 func Overlaps(results []*Result, expensive time.Duration) int {
-	byProject := map[string][]heavySpan{}
+	var idx OverlapIndex
 	for _, r := range results {
-		if r == nil || r.Session == nil || r.Session.ProjectPath == "" {
+		idx.Add(r, expensive)
+	}
+	return idx.Apply()
+}
+
+// OverlapIndex retains only sessions with timed heavy checks. A session for
+// which Add returns false may be saved and released immediately.
+type OverlapIndex struct {
+	byProject map[string][]heavySpan
+}
+
+func (idx *OverlapIndex) Add(r *Result, expensive time.Duration) bool {
+	if r == nil || r.Session == nil || r.Session.ProjectPath == "" {
+		return false
+	}
+	project := r.Session.ProjectPath
+	keep := false
+	for _, ev := range r.Session.Events {
+		if ev.DurationMS <= 0 || ev.TS.IsZero() || !heavy(ev, expensive) {
 			continue
 		}
-		for _, ev := range r.Session.Events {
-			if ev.DurationMS <= 0 || ev.TS.IsZero() || !heavy(ev, expensive) {
-				continue
-			}
-			s, e := span(ev)
-			byProject[r.Session.ProjectPath] = append(byProject[r.Session.ProjectPath], heavySpan{r: r, ev: ev, start: s, end: e})
+		if idx.byProject == nil {
+			idx.byProject = map[string][]heavySpan{}
 		}
+		start, end := span(ev)
+		idx.byProject[project] = append(idx.byProject[project], heavySpan{r: r, ev: ev, start: start, end: end})
+		keep = true
 	}
+	return keep
+}
+
+// Apply adds at most one verdict per run, using the earliest active peer.
+func (idx *OverlapIndex) Apply() int {
+	byProject := idx.byProject
+	idx.byProject = nil
 	projects := make([]string, 0, len(byProject))
 	for p := range byProject {
 		projects = append(projects, p)
@@ -77,9 +101,13 @@ func Overlaps(results []*Result, expensive time.Duration) int {
 	for _, p := range projects {
 		spans := byProject[p]
 		sort.SliceStable(spans, func(i, j int) bool { return spans[i].start.Before(spans[j].start) })
+		first := 0
 		for j := range spans {
 			later := spans[j]
-			for i := 0; i < j; i++ {
+			for first < j && !later.start.Before(spans[first].end) {
+				first++
+			}
+			for i := first; i < j; i++ {
 				earlier := spans[i]
 				if earlier.r == later.r || !later.start.Before(earlier.end) || later.start.Before(earlier.start) {
 					continue

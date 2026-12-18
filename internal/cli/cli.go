@@ -39,7 +39,7 @@ import (
 )
 
 // Version is set at build time.
-var Version = "0.16.0"
+var Version = "0.17.0"
 
 var (
 	flagDB        string
@@ -124,7 +124,14 @@ func ParseSince(s string, now time.Time) (time.Time, error) {
 
 // analyzeFile parses and analyzes one transcript in audit mode.
 func analyzeFile(f sources.File, cfg config.Config, cfgHash string, prices *cost.Table) (*analyze.Result, error) {
+	return analyzeProfiled(f, cfg, cfgHash, prices, nil)
+}
+
+func analyzeProfiled(f sources.File, cfg config.Config, cfgHash string, prices *cost.Table, prof *auditProfile) (*analyze.Result, error) {
+	end := prof.stage("parse")
 	s, err := sources.Parse(f)
+	end()
+	defer prof.stage("detect")()
 	if err != nil {
 		return nil, err
 	}
@@ -156,11 +163,22 @@ type sessionSummary struct {
 func auditCmd() *cobra.Command {
 	var since, agent, project, format, out string
 	var workers int
+	var profileDir string
 	var refresh bool
 	c := &cobra.Command{
 		Use:   "audit",
 		Short: lang.T("과거 세션 기록으로 멍청비용 영수증을 낸다"),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (runErr error) {
+			prof, err := startAuditProfile(profileDir)
+			if err != nil {
+				return err
+			}
+			var counter *ledger.SQLCounter
+			if prof != nil {
+				counter = &prof.sql
+				defer func() { runErr = errors.Join(runErr, prof.finish()) }()
+			}
+			end := prof.stage("setup")
 			start := time.Now()
 			t, err := ParseSince(since, start)
 			if err != nil {
@@ -175,11 +193,13 @@ func auditCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			db, err := openDB()
+			db, err := ledger.OpenCounted(dbPath(), counter)
 			if err != nil {
 				return err
 			}
 			defer db.Close()
+			end()
+			end = prof.stage("discovery")
 			files := sources.Find(agent, t, claudeDir(), codexDir())
 			if project != "" {
 				abs, _ := pathnorm.Absolute(project)
@@ -210,6 +230,8 @@ func auditCmd() *cobra.Command {
 			}
 			// largest first so one big transcript does not finish last alone
 			sort.SliceStable(todo, func(i, j int) bool { return todo[i].Size > todo[j].Size })
+			end()
+			end = prof.stage("pipeline_wall")
 			type res struct {
 				f   sources.File
 				r   *analyze.Result
@@ -218,12 +240,12 @@ func auditCmd() *cobra.Command {
 			jobs := make(chan sources.File)
 			results := make(chan res)
 			var wg sync.WaitGroup
-			for i := 0; i < max(1, workers); i++ {
+			for i := 0; i < min(len(todo), max(1, workers)); i++ {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
 					for f := range jobs {
-						r, err := analyzeFile(f, cfg, cfgHash, prices)
+						r, err := analyzeProfiled(f, cfg, cfgHash, prices, prof)
 						results <- res{f, r, err}
 					}
 				}()
@@ -237,8 +259,24 @@ func auditCmd() *cobra.Command {
 			go func() { wg.Wait(); close(results) }()
 			failed := 0
 			var firstErr error
-			var done []res
+			var pending []res
+			var idx analyze.OverlapIndex
+			expensive := time.Duration(cfg.Detectors.S1.ExpensiveCheckSec) * time.Second
+			save := func(x res) error {
+				defer prof.stage("save")()
+				if db.Mode(x.r.Session.ID) == "live" {
+					return nil // retain live checkpoints and interventions
+				}
+				if _, err := db.SaveAnalysis(x.r, x.f.Size, x.f.MTime, Messages(x.r.Session.FirstPrompt)); err != nil {
+					return fmt.Errorf(lang.T("원장 기록 실패 %s: %w"), x.f.Path, err)
+				}
+				return nil
+			}
+			var fatal error
 			for x := range results {
+				if fatal != nil {
+					continue
+				} // drain workers on a storage or invariant failure
 				if x.err != nil {
 					failed++
 					if firstErr == nil {
@@ -247,25 +285,31 @@ func auditCmd() *cobra.Command {
 					continue
 				}
 				if err := analyze.CheckInvariant(x.r.Session, x.r.Totals); err != nil {
-					return fmt.Errorf("%s: %w", x.f.Path, err)
+					fatal = fmt.Errorf("%s: %w", x.f.Path, err)
+					continue
 				}
-				done = append(done, x)
-			}
-			// heavy test runs of different sessions that overlapped in one
-			// project folder are visible only across the audited sessions
-			all := make([]*analyze.Result, len(done))
-			for i, x := range done {
-				all[i] = x.r
-			}
-			analyze.Overlaps(all, time.Duration(cfg.Detectors.S1.ExpensiveCheckSec)*time.Second)
-			for _, x := range done {
-				if db.Mode(x.r.Session.ID) == "live" {
-					continue // the live record (with checkpoints and interventions) is kept
-				}
-				if _, err := db.SaveAnalysis(x.r, x.f.Size, x.f.MTime, Messages(x.r.Session.FirstPrompt)); err != nil {
-					return fmt.Errorf(lang.T("원장 기록 실패 %s: %w"), x.f.Path, err)
+				finishIndex := prof.stage("overlaps")
+				keep := len(todo) > 1 && idx.Add(x.r, expensive)
+				finishIndex()
+				if keep {
+					pending = append(pending, x)
+				} else {
+					fatal = save(x)
 				}
 			}
+			end()
+			if fatal != nil {
+				return fatal
+			}
+			end = prof.stage("overlaps")
+			idx.Apply()
+			end()
+			for _, x := range pending {
+				if err := save(x); err != nil {
+					return err
+				}
+			}
+			defer prof.stage("aggregate_output")()
 			if failed > 0 {
 				fmt.Fprintf(stderr, lang.T("읽지 못한 기록 %d개 (첫 오류: %v)\n"), failed, firstErr)
 			}
@@ -305,6 +349,7 @@ func auditCmd() *cobra.Command {
 	c.Flags().StringVarP(&out, "output", "o", "", lang.T("출력 파일"))
 	c.Flags().IntVar(&workers, "workers", runtime.NumCPU(), lang.T("동시 분석 수"))
 	c.Flags().BoolVar(&refresh, "refresh", false, lang.T("바뀌지 않은 기록도 다시 분석"))
+	c.Flags().StringVar(&profileDir, "profile-dir", "", lang.T("새 디렉터리에 CPU 프로필과 분석 구간별 지표 저장"))
 	return c
 }
 

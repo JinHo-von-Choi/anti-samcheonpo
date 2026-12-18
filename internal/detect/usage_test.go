@@ -88,3 +88,19 @@ func BenchmarkUsageSummaryUnchanged(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkUsageSummaryWithProgress(b *testing.B) {
+	events := make([]*event.Event, 3000)
+	for i := range events {
+		events[i] = &event.Event{Seq: int64(i + 1), Usage: event.Usage{In: 10}}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		s := State{LastProgress: -1}
+		for i, ev := range events {
+			s.Events = events[:i+1]
+			s.LastProgress = ev.Seq
+			s.UsageSummary()
+		}
+	}
+}

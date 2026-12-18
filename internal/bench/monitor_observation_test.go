@@ -23,7 +23,7 @@ func TestMonitorAttachmentRequiresMatchingSessionEvents(t *testing.T) {
 	if err = db.InsertLiveEvent("observed", &event.Event{Kind: event.KindTool, Tool: event.ToolShell, TS: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if n, _, _, problem := monitorObservation(path, "missing"); n != 0 || problem == "" {
+	if n, _, _, problem := monitorObservation(path, "missing", ""); n != 0 || problem == "" {
 		t.Fatal("unrelated session accepted")
 	}
 	v := detect.Signal{ID: "stop-v", Rule: "s5.unjustified_stop", Level: 1}
@@ -33,8 +33,8 @@ func TestMonitorAttachmentRequiresMatchingSessionEvents(t *testing.T) {
 	if err := db.MarkInterventionOutput("observed", v.ID, true, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if n, d, actions, problem := monitorObservation(path, "observed"); n != 1 || d != 1 || actions == nil ||
-		actions.PrintedStopHolds != 1 || actions.UserReproaches != 0 || problem != "" {
+	if n, d, actions, problem := monitorObservation(path, "observed", v.Rule); n != 1 || d != 1 || actions == nil ||
+		actions.TargetDeliveries == nil || *actions.TargetDeliveries != 1 || actions.PrintedStopHolds != 1 || actions.UserReproaches != 0 || problem != "" {
 		t.Fatal(n, d, actions, problem)
 	}
 }

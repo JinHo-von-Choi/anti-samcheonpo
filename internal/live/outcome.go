@@ -136,9 +136,10 @@ func (s *Session) outcomeAtStop(msg *event.Event, alreadyFalse, gated bool) []de
 	}
 	// the answer to "다 했어?" is judged by its own rules; the general
 	// reading of a turn end would count it twice
-	status := s.statusAnswer(msg, gated)
+	protected := s.protectStop(text)
+	status := s.statusAnswer(msg, gated || protected)
 	sigs = append(sigs, status...)
-	if len(status) == 0 {
+	if len(status) == 0 && !protected {
 		if v := s.permissionStall(msg, gated); v != nil {
 			sigs = append(sigs, *v)
 		} else if v := s.unjustifiedStop(msg, gated); v != nil {

@@ -173,17 +173,19 @@ func NormalizeCmd(cmd string) (norm string, dir string) {
 	s := strings.TrimSpace(cmd)
 	for i := 0; i < 4; i++ {
 		before := s
-		s = envPrefixRe.ReplaceAllString(s, "")
+		s = s[len(envPrefixRe.FindString(s)):]
 		if m := cdPrefixRe.FindStringSubmatch(s); m != nil {
 			dir = strings.Trim(m[1], `'"`)
 			s = s[len(m[0]):]
 		}
-		s = strings.TrimSpace(timeoutRe.ReplaceAllString(s, ""))
+		s = strings.TrimSpace(s[len(timeoutRe.FindString(s)):])
 		if s == before {
 			break
 		}
 	}
-	s = redirRe.ReplaceAllString(s, "")
+	if strings.Contains(s, ">") {
+		s = redirRe.ReplaceAllString(s, "")
+	}
 	// strip trailing cosmetic pipe stages
 	for {
 		idx := lastTopLevelPipe(s)
@@ -197,7 +199,12 @@ func NormalizeCmd(cmd string) (norm string, dir string) {
 		}
 		s = strings.TrimSpace(s[:idx])
 	}
-	s = spaceRe.ReplaceAllString(strings.TrimSpace(s), " ")
+	s = strings.TrimSpace(s)
+	// Single ASCII spaces are already normalized. Keep the same whitespace
+	// class as the command fingerprint for tabs, line endings and form feeds.
+	if strings.Contains(s, "  ") || strings.ContainsAny(s, "\t\n\r\f") {
+		s = spaceRe.ReplaceAllString(s, " ")
+	}
 	return canonicalProgram(s), dir
 }
 

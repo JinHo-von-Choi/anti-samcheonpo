@@ -33,6 +33,17 @@ func (e *Engine) checkOf(ev *event.Event) checkInfo {
 	if ev.Tool != event.ToolShell {
 		return checkInfo{}
 	}
+	if ev != e.activeCheck {
+		return e.parseCheck(ev)
+	}
+	if !e.checkParsed {
+		e.activeInfo = e.parseCheck(ev)
+		e.checkParsed = true
+	}
+	return e.activeInfo
+}
+
+func (e *Engine) parseCheck(ev *event.Event) checkInfo {
 	// a remembered runner script is identified by the tests it runs, not by
 	// its own (usually fresh) file name
 	tests := e.scriptTests(ev)
@@ -104,6 +115,7 @@ func isScriptPath(p string) bool {
 }
 
 func (e *Engine) rememberScript(path, body string) {
+	e.checkParsed = false
 	m := e.St.mar
 	if len(body) > maxScriptBody {
 		delete(m.scripts, path)
@@ -133,6 +145,7 @@ func (e *Engine) trackScripts(ev *event.Event) {
 			if !w.Literal {
 				src, ok := e.St.mar.scripts[w.From]
 				if !ok {
+					e.checkParsed = false
 					delete(e.St.mar.scripts, w.Path) // content no longer known
 					continue
 				}

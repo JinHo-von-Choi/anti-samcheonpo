@@ -83,6 +83,13 @@ func ApplyResponse(ev *event.Event, raw json.RawMessage) {
 	ev.Execution = &event.Execution{State: state, ProcessID: process, CallID: ev.CallID, ObservedAt: time.Now(), SourceDigest: fp.Hash(string(raw))}
 	if code != nil {
 		ev.Execution.ExitSource = "tool_result"
+		if ev.Background || ev.Text == "" {
+			var text string
+			if json.Unmarshal(raw, &text) != nil {
+				text = string(raw)
+			}
+			ev.Text = outputText(text)
+		}
 		ev.IsError = *code != 0
 	}
 	ev.Background = state == "running"

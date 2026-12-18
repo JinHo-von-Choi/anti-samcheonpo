@@ -79,7 +79,7 @@ func closingQuestion(text string) string {
 // Called with s.mu held.
 func (s *Session) permissionStall(msg *event.Event, gated bool) *detect.Signal {
 	q := closingQuestion(msg.Text)
-	if q == "" || gated || choiceRe.MatchString(q) {
+	if q == "" || gated || choiceRe.MatchString(q) || decisionNeeded(msg.Text) {
 		return nil
 	}
 	for _, w := range askWords {

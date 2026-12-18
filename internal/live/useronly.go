@@ -53,6 +53,14 @@ func userOnlyCommand(cmd string) bool {
 		if len(w) < 2 {
 			continue
 		}
+		if w[0] == "cmd" {
+			for _, op := range w[1:] {
+				switch op {
+				case "approve-effect", "reject-effect", "reconsider-effect", "settle-effect":
+					return true
+				}
+			}
+		}
 		switch {
 		case w[0] == "cmd" && (w[1] == "accept" || w[1] == "keep" || w[1] == "skip" || w[1] == "edit" || w[1] == "extend"):
 			return true

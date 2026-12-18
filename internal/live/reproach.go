@@ -30,6 +30,7 @@ func (s *Session) noteRequest(ev *event.Event) {
 	s.requestSeqs = append(s.requestSeqs, ev.Seq)
 	s.userPrompts++
 	s.noteOutcomeRequest(ev)
+	s.noteBoundary(ev.Text)
 	s.revertAsked = revertAskRe.MatchString(ev.Text)
 	s.noteStopReply(ev.Text)
 	var sc *scolding

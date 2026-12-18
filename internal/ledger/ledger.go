@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,7 +31,10 @@ var migrations embed.FS
 type DB struct{ *sql.DB }
 
 // Open opens (creating if needed) the ledger and applies migrations.
-func Open(path string) (*DB, error) {
+func Open(path string) (*DB, error) { return OpenCounted(path, nil) }
+
+// OpenCounted opens an isolated connection counter for audit profiling.
+func OpenCounted(path string, counter *SQLCounter) (*DB, error) {
 	if err := procgroup.MkdirAllPrivate(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
@@ -45,7 +49,14 @@ func Open(path string) (*DB, error) {
 	// instead, which runs off the hook path. Both modes are fixed before
 	// the first table exists, so a new ledger starts with the mode it is
 	// meant to keep.
-	db, err := sql.Open("sqlite", fileURI(path)+"?_pragma=journal_mode(WAL)&_pragma=auto_vacuum(0)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
+	dsn := fileURI(path) + "?_pragma=journal_mode(WAL)&_pragma=auto_vacuum(0)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+	var db *sql.DB
+	var err error
+	if counter == nil {
+		db, err = sql.Open("sqlite", dsn)
+	} else {
+		db = sql.OpenDB(&countedConnector{dsn: dsn, counter: counter})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -79,6 +90,11 @@ func migrate(db *sql.DB) error {
 			return fmt.Errorf("unsupported ledger schema version: %d", cur)
 		}
 	}
+	type migration struct {
+		name    string
+		version int
+	}
+	var pending []migration
 	for _, n := range names {
 		v, err := strconv.Atoi(strings.SplitN(filepath.Base(n), "_", 2)[0])
 		if err != nil {
@@ -87,21 +103,31 @@ func migrate(db *sql.DB) error {
 		if v <= cur {
 			continue
 		}
-		b, err := migrations.ReadFile(n)
-		if err != nil {
-			return err
-		}
+		pending = append(pending, migration{n, v})
+	}
+	// A new ledger has no data to upgrade. Install its schema in one
+	// transaction and keep the per-version restart points for upgrades.
+	batchSize := 1
+	if cur == 0 {
+		batchSize = max(1, len(pending))
+	}
+	for batch := range slices.Chunk(pending, batchSize) {
 		tx, err := db.Begin()
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(string(b)); err != nil {
-			tx.Rollback()
-			return fmt.Errorf("migration %s: %w", n, err)
-		}
-		if _, err := tx.Exec(`INSERT INTO schema_version(version) VALUES (?)`, v); err != nil {
-			tx.Rollback()
-			return err
+		for _, m := range batch {
+			body, err := migrations.ReadFile(m.name)
+			if err == nil {
+				_, err = tx.Exec(string(body))
+			}
+			if err == nil {
+				_, err = tx.Exec(`INSERT INTO schema_version(version) VALUES (?)`, m.version)
+			}
+			if err != nil {
+				tx.Rollback()
+				return fmt.Errorf("migration %s: %w", m.name, err)
+			}
 		}
 		if err := tx.Commit(); err != nil {
 			return err
@@ -224,15 +250,8 @@ func (d *DB) SaveAnalysis(r *analyze.Result, size, mtime int64, msgs func(detect
 			return sl, err
 		}
 	}
-	for _, ev := range s.Events {
-		if hasObservation == 0 {
-			break
-		}
-		payload, err := observationJSON(ev)
-		if err != nil {
-			return sl, err
-		}
-		if _, err := tx.Exec(`INSERT INTO event_observation(session_id,seq,payload) VALUES(?,?,?)`, s.ID, ev.Seq, string(payload)); err != nil {
+	if hasObservation != 0 {
+		if err := insertObservations(tx, s); err != nil {
 			return sl, err
 		}
 	}
@@ -290,6 +309,37 @@ func (d *DB) SaveAnalysis(r *analyze.Result, size, mtime int64, msgs func(detect
 		return sl, err
 	}
 	return sl, tx.Commit()
+}
+
+// A full batch uses 192 parameters. Only the tail needs a different statement.
+func insertObservations(tx *sql.Tx, s *event.Session) error {
+	const batch = 64
+	var stmt *sql.Stmt
+	var args []any
+	for chunk := range slices.Chunk(s.Events, batch) {
+		if stmt == nil || len(chunk) < batch {
+			q := "INSERT INTO event_observation(session_id,seq,payload) VALUES(?,?,?)" + strings.Repeat(",(?,?,?)", len(chunk)-1)
+			var err error
+			stmt, err = tx.Prepare(q)
+			if err != nil {
+				return err
+			}
+			defer stmt.Close()
+			args = make([]any, 0, 3*len(chunk))
+		}
+		args = args[:0]
+		for _, ev := range chunk {
+			payload, err := observationJSON(ev)
+			if err != nil {
+				return err
+			}
+			args = append(args, s.ID, ev.Seq, string(payload))
+		}
+		if _, err := stmt.Exec(args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func nullF(f float64) any {

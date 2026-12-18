@@ -56,8 +56,7 @@ const (
 	// StopConditionalOffer is an answer that offers to do work if the user
 	// says so ("진행하라고 하시면 하겠습니다") and ends.
 	StopConditionalOffer = "conditional_offer"
-	// StopRecommendedQuestion is a closing question that already names the
-	// option the agent recommends: it can go on with that option.
+	// StopRecommendedQuestion is kept for reading earlier verdicts.
 	StopRecommendedQuestion = "recommended_question"
 )
 
@@ -114,12 +113,15 @@ var nothingLeftRe = regexp.MustCompile(`(?i)(남은\s*(것|일|작업|항목)(?:
 var offerRe = regexp.MustCompile(`(?i)((?:하라고|넣으라고|진행하라고|돌리라고|하자고)\s*하시면|(?:원하시면|말씀하시면|알려\s*주시면)\s*.{0,30}(?:하겠습니다|바로|진행하|돌리|작업하)|(?:if you (?:want|like)|just say)\b.{0,40}\b(?:i(?:'ll| will)|go ahead)\b)`)
 
 // recommendRe finds a question that names the recommended option.
-var recommendRe = regexp.MustCompile(`(?i)(권장|추천|권합니다|recommended?)`)
+var recommendRe = regexp.MustCompile(`(?i)(권장|추천|권합니다|recommend(?:ed)?)`)
 
 // stopReason reads a turn end from the request and the answer alone, the
 // part of the judgment a recorded conversation can replay: "" when the turn
 // end has a reason, or the kind of stop without one.
 func stopReason(request, answer string) string {
+	if decisionNeeded(answer) {
+		return ""
+	}
 	last := lastLine(request)
 	status := statusAskRe.MatchString(request)
 	if stopAskedRe.MatchString(request) || !status && (askedQuestionRe.MatchString(last) || intent.ResearchRequest(request) || intent.ConversationOnly(request)) {
@@ -129,15 +131,8 @@ func stopReason(request, answer string) string {
 	if r := []rune(tail); len(r) > 1500 {
 		tail = string(r[len(r)-1500:])
 	}
-	if q := lastQuestion(answer); q != "" {
-		switch {
-		case outwardAskRe.MatchString(q):
-			return ""
-		case recommendRe.MatchString(tail) && !choiceRe.MatchString(q):
-			return StopRecommendedQuestion
-		case recommendRe.MatchString(tail) && strings.Contains(tail, "(가)"):
-			return StopRecommendedQuestion
-		}
+	if lastQuestion(answer) != "" {
+		// A recommendation alone cannot authorize the proposed action.
 		return ""
 	}
 	if userDecisionRe.MatchString(tail) || outwardAskRe.MatchString(lastParagraph(answer)) {
@@ -163,7 +158,7 @@ func lastParagraph(text string) string {
 // unjustifiedStop judges a turn end that no stop gate judged. Called with
 // s.mu held.
 func (s *Session) unjustifiedStop(msg *event.Event, gated bool) *detect.Signal {
-	if gated || s.userPrompts == 0 || s.blockedOutside() {
+	if gated || s.userPrompts == 0 || s.blockedOutside() || s.protectStop(msg.Text) {
 		return nil
 	}
 	text := msg.Text
@@ -186,6 +181,10 @@ func (s *Session) unjustifiedStop(msg *event.Event, gated bool) *detect.Signal {
 	// a completion claim does not end the to-do list: "다 했다" with items
 	// open is the stop users ask about most
 	if total == 0 || len(open) == 0 || lastQuestion(text) != "" || userDecisionRe.MatchString(text) || stopAskedRe.MatchString(s.lastRequestText) {
+		return nil
+	}
+	open = s.permittedTodos(open)
+	if len(open) == 0 {
 		return nil
 	}
 	return sig(StopOpenTodos, map[string]any{"open": listShort(open, 3), "count": len(open), "todos": total})

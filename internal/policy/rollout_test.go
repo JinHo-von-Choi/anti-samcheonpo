@@ -6,7 +6,7 @@ import (
 )
 
 func TestRolloutDoesNotPromoteWithoutRuleEvidence(t *testing.T) {
-	for _, rule := range []string{"s3.protected_path", "s8.budget"} {
+	for _, rule := range []string{"s3.protected_path", "s8.budget", RuleUnapprovedEffect} {
 		if RolloutRoute("shadow", rule, nil) != "block" {
 			t.Fatal("explicit guardrail disabled")
 		}

@@ -95,7 +95,12 @@ type Engine struct {
 	FirstPrompt string
 	// Requests are the user's later requests for the same task, oldest
 	// first. They add to the first request; they never replace it.
-	Requests []string
+	Requests        []string
+	requestClass    requestClass
+	goalConstraints constraintCache
+	activeCheck     *event.Event
+	activeInfo      checkInfo
+	checkParsed     bool
 
 	St       *State
 	Verdicts []Signal
@@ -368,6 +373,10 @@ func (e *Engine) add(sigs *[]Signal, s Signal) {
 
 // Observe processes one event and returns the combined signals for it.
 func (e *Engine) Observe(ev *event.Event) []Signal {
+	if ev.Tool == event.ToolShell {
+		e.activeCheck = ev
+		defer func() { e.activeCheck = nil; e.checkParsed = false; e.activeInfo = checkInfo{} }()
+	}
 	st := e.St
 	st.Events = append(st.Events, ev)
 	st.bySeq[ev.Seq] = ev
@@ -475,6 +484,15 @@ func (e *Engine) tool(ev *event.Event, sigs *[]Signal) {
 	e.verifyRatio(ev, sigs)
 	e.memoryRot(ev, sigs)
 	e.marathon(ev, sigs)
+}
+
+// ResolveCheck updates the last check for stop decisions at its original
+// sequence. A late result cannot replace a newer check or a new request.
+func (e *Engine) ResolveCheck(ev *event.Event) {
+	if !ExecutedVerify(ev) || !e.inCurrentRequest(ev) || e.St.lastVerify != nil && ev.Seq <= e.St.lastVerify.Seq {
+		return
+	}
+	e.St.lastVerify = ev
 }
 
 // ObserveResolvedFailure takes a newly known failed check into account without
@@ -1164,7 +1182,7 @@ func (e *Engine) scope(ev *event.Event, paths []string, sigs *[]Signal) {
 // revision's scope after a compaction is reported as a return to an old goal.
 func (e *Engine) guessedOut(ev *event.Event, p string, sigs *[]Signal) {
 	st := e.St
-	if IsExploreTask(e.LatestRequest()) {
+	if e.classifyRequest().explore {
 		return
 	}
 	st.Estimated[ev.Seq] = true
@@ -1434,7 +1452,7 @@ func (e *Engine) exploration(ev *event.Event, sigs *[]Signal) {
 			st.rereads++
 		}
 	}
-	if (e.Contract != nil && e.Contract.Explore) || (e.Contract == nil && IsExploreTask(e.LatestRequest())) {
+	if e.exploring() {
 		return
 	}
 	// Wall time between turns includes user idle time, not observed work.
@@ -1493,6 +1511,28 @@ func IsToolStatePath(p string) bool {
 // IsDocPath reports documentation files (writing them does not invalidate a verification).
 func IsDocPath(p string) bool {
 	return docExt[strings.ToLower(path.Ext(p))] || strings.HasPrefix(p, "docs/") || strings.Contains(p, "/docs/")
+}
+
+// A request can span many tool calls. Only cache facts determined by its text,
+// since a contract can change independently of a prompt.
+type requestClass struct {
+	text              string
+	research, explore bool
+}
+
+func (e *Engine) classifyRequest() requestClass {
+	text := e.LatestRequest()
+	if e.requestClass.text != text {
+		e.requestClass = requestClass{text: text, research: intent.ResearchRequest(text), explore: IsExploreTask(text)}
+	}
+	return e.requestClass
+}
+
+func (e *Engine) exploring() bool {
+	if e.Contract != nil {
+		return e.Contract.Explore
+	}
+	return e.classifyRequest().explore
 }
 
 // IsExploreTask reports whether a request is primarily reading (review,
@@ -1600,14 +1640,7 @@ func (e *Engine) cost(ev *event.Event, sigs *[]Signal) {
 	if b := int64(float64(budget) * d.IdleSpendBudgetRatio); b > limit {
 		limit = b
 	}
-	quiet := 0
-	for i := len(st.Events) - 1; i >= 0 && st.Events[i].Seq > st.LastProgress; i-- {
-		if st.Events[i].Kind == event.KindTool {
-			quiet++
-		}
-	}
-	exploreTask := (e.Contract != nil && e.Contract.Explore) || (e.Contract == nil && IsExploreTask(e.LatestRequest()))
-	if !st.idleFired && idle > limit && quiet >= d.IdleMinToolEvents && !exploreTask {
+	if !st.idleFired && idle > limit && !e.exploring() && st.idleToolsAtLeast(d.IdleMinToolEvents) {
 		st.idleFired = true
 		e.add(sigs, Signal{Detector: "S8", Rule: "s8.idle_spend", Confidence: 0.8, Level: L2, Evidence: []int64{ev.Seq},
 			Facts: map[string]any{"idle_krw": idle / 1_000_000, "since_seq": st.LastProgress}})
@@ -1622,6 +1655,10 @@ func (e *Engine) cost(ev *event.Event, sigs *[]Signal) {
 		win += st.minute[m]
 	}
 	perMin := win / 5
+	bucket := nowMin / 5
+	if perMin <= d.VelocityFloorKRWPerMin*1_000_000 || st.velocityFired[bucket] || st.velocityFired[bucket-1] {
+		return
+	}
 	var vals []int64
 	for m, v := range st.minute {
 		if m < nowMin-4 && v > 0 {
@@ -1631,14 +1668,22 @@ func (e *Engine) cost(ev *event.Event, sigs *[]Signal) {
 	if len(vals) < 5 {
 		return
 	}
-	sort.Slice(vals, func(i, j int) bool { return vals[i] < vals[j] })
+	slices.Sort(vals)
 	med := vals[len(vals)/2]
-	bucket := nowMin / 5
-	if float64(perMin) >= float64(med)*d.VelocityMultiplier && perMin > d.VelocityFloorKRWPerMin*1_000_000 && !st.velocityFired[bucket] && !st.velocityFired[bucket-1] {
+	if float64(perMin) >= float64(med)*d.VelocityMultiplier {
 		st.velocityFired[bucket] = true
 		e.add(sigs, Signal{Detector: "S8", Rule: "s8.velocity", Confidence: 0.8, Level: L2, Evidence: []int64{ev.Seq},
 			Facts: map[string]any{"per_min_krw": perMin / 1_000_000, "median_krw": med / 1_000_000}})
 	}
+}
+
+func (st *State) idleToolsAtLeast(n int) bool {
+	for i := len(st.Events) - 1; n > 0 && i >= 0 && st.Events[i].Seq > st.LastProgress; i-- {
+		if st.Events[i].Kind == event.KindTool {
+			n--
+		}
+	}
+	return n <= 0
 }
 
 // TurnEnd evaluates a turn's final assistant message: a completion claim

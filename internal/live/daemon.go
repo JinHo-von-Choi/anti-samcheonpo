@@ -69,6 +69,7 @@ func LockPath() string { return filepath.Join(config.Home(), "run", "daemon.lock
 
 // Daemon holds live sessions.
 type Daemon struct {
+	effectGrants effectGrants
 	mu           sync.Mutex
 	sessions     map[string]*Session
 	versions     map[string]string // agent -> probed version
@@ -125,12 +126,6 @@ func RunWithAgentChannel(dbPath string, idle time.Duration, agent AgentChannel) 
 	_, _ = lf.WriteAt([]byte(strconv.Itoa(os.Getpid())+"\n"), 0)
 	sock := SocketPath()
 	_ = os.Remove(sock)
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		return err
-	}
-	defer ln.Close()
-	_ = os.Chmod(sock, 0o600)
 	var agentListener net.Listener
 	if agent.Socket != "" {
 		agentListener, err = agent.listen()
@@ -139,12 +134,23 @@ func RunWithAgentChannel(dbPath string, idle time.Duration, agent AgentChannel) 
 		}
 		defer agentListener.Close()
 	}
+	// The hook starts its response deadline as soon as it connects.
+	// Prepare the ledger and price table within the startup budget.
 	db, err := ledger.Open(dbPath)
 	if err != nil {
-		ln.Close()
 		return err
 	}
 	defer db.Close()
+	prices, err := cost.Load(filepath.Join(config.Home(), "prices.yml"))
+	if err != nil {
+		return err
+	}
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	_ = os.Chmod(sock, 0o600)
 	// A daemon that died leaves its sessions open. Only one daemon runs at a
 	// time, so an observation that is still open here belongs to a daemon
 	// that is gone. Closing it makes the stored analysis reachable again
@@ -155,11 +161,6 @@ func RunWithAgentChannel(dbPath string, idle time.Duration, agent AgentChannel) 
 		fmt.Fprintf(os.Stderr, lang.T("samcheonpo: 이전 데몬이 남긴 관측 %d건을 종료했다\n"), n)
 	}
 	ingestHookMisses(db)
-	prices, err := cost.Load(filepath.Join(config.Home(), "prices.yml"))
-	if err != nil {
-		ln.Close()
-		return err
-	}
 	d := &Daemon{sessions: map[string]*Session{}, versions: map[string]string{}, db: db, prices: prices, last: time.Now(), Idle: idle, ln: ln, done: make(chan struct{})}
 	var agentAccept sync.WaitGroup
 	if agentListener != nil {
@@ -443,10 +444,19 @@ func (d *Daemon) serve(c net.Conn) {
 	d.serveChannel(c, false)
 }
 
+// Reuse the request buffer across connections. Each connection owns its
+// reader until the delivery acknowledgement has also been consumed.
+var socketReaders = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 1<<20) }}
+
 func (d *Daemon) serveChannel(c net.Conn, agent bool) {
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(10 * time.Minute))
-	rd := bufio.NewReaderSize(c, 1<<20)
+	rd := socketReaders.Get().(*bufio.Reader)
+	rd.Reset(c)
+	defer func() {
+		rd.Reset(nil)
+		socketReaders.Put(rd)
+	}()
 	line, err := readSocketLine(rd, 34<<20)
 	if err != nil && len(line) == 0 {
 		return
@@ -718,6 +728,7 @@ func (d *Daemon) session(id, agent, root, transcript string) (*Session, error) {
 	}
 	s.hostVersion = d.versions[agent]
 	s.daemon = d
+	s.publishBoundary()
 	go s.recordSessionStart()
 	s.observeCause = cause
 	d.sessions[id] = s
@@ -863,6 +874,10 @@ func (d *Daemon) commandSession(s *Session, in CommandInput, authority *string) 
 		return "", errors.New(lang.T("이미 종료된 세션이다"))
 	}
 	switch in.Name {
+	case "effects", "approve-effect", "reject-effect", "settle-effect", "reconsider-effect":
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.effectCommand(in.Name, strings.TrimSpace(in.Arg))
 	case "agent":
 		return s.Agent, nil
 	case "request":

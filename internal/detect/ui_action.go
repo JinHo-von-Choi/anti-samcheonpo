@@ -123,6 +123,16 @@ func (e *Engine) observeUIActions(ev *event.Event, sigs *[]Signal) {
 	if ev.Category != event.CatProduce || (ev.Tool != event.ToolWrite && ev.Tool != event.ToolEdit) {
 		return
 	}
+	hasUI := false
+	for _, pf := range ev.Patch {
+		if !pf.Deleted && uiExt[strings.ToLower(path.Ext(pf.Path))] {
+			hasUI = true
+			break
+		}
+	}
+	if !hasUI {
+		return
+	}
 	e.observeUIIssues(ev, sigs)
 	req := e.RequestText()
 	stated := intent.InferOutput(req)

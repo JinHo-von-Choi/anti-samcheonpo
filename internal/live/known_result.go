@@ -17,10 +17,11 @@ const (
 	RuleDuplicateRunning = "s1.duplicate_running"
 )
 
-// passMark is the last pass of one check: same tests, same arguments.
+// Keep the latest result boundary so an older completion cannot revive a failed check.
 type passMark struct {
-	seq int64
-	ws  string
+	seq    int64
+	ws     string
+	passed bool
 }
 
 // DocFile reports a file whose change cannot change a code check's result.
@@ -49,7 +50,7 @@ func (s *Session) checkKey(ev *event.Event) string {
 	if len(tests) == 0 {
 		return ""
 	}
-	return key + "\x00" + strings.Join(tests, "\x00")
+	return ev.Dir + "\x00" + key + "\x00" + strings.Join(tests, "\x00")
 }
 
 // writesKind sorts what one call writes: nothing, documentation only, or
@@ -73,7 +74,7 @@ func (s *Session) writesKind(ev *event.Event) string {
 
 // notePass keeps the last pass of each check. Called with s.mu held.
 func (s *Session) notePass(ev *event.Event) {
-	if !detect.ExecutedVerify(ev) || *ev.ExitCode != 0 {
+	if !detect.ExecutedVerify(ev) {
 		return
 	}
 	key := s.checkKey(ev)
@@ -83,7 +84,11 @@ func (s *Session) notePass(ev *event.Event) {
 	if s.passes == nil {
 		s.passes = map[string]passMark{}
 	}
-	s.passes[key] = passMark{seq: ev.Seq, ws: ev.WSBefore}
+	if s.passes[key].seq > ev.Seq {
+		return
+	}
+	passed := *ev.ExitCode == 0 && !ev.IsError && len(ev.FailedTests) == 0 && ev.Verification != nil && ev.Verification.State == "passed"
+	s.passes[key] = passMark{seq: ev.Seq, ws: ev.WSBefore, passed: passed}
 }
 
 // changeSince sorts what changed after seq: nothing, documentation only,
@@ -138,7 +143,7 @@ func (s *Session) knownResultPre(ev *event.Event) *detect.Signal {
 			Facts: map[string]any{"cmd": ev.CmdNorm, "running_seq": running.Seq, "target": key}}
 	}
 	p, ok := s.passes[key]
-	if !ok {
+	if !ok || !p.passed {
 		return nil
 	}
 	if s.lastRequestSeq > p.seq && rerunAsk.MatchString(s.lastRequestText) {
@@ -186,10 +191,13 @@ func (s *Session) firstShadowNote(rule, mark string) bool {
 func (s *Session) docsOnlySincePass(ev *event.Event) bool {
 	key := s.checkKey(ev)
 	p, ok := s.passes[key]
+	if ok && !p.passed {
+		return false
+	}
 	if !ok {
 		var last int64 = -1
 		for _, m := range s.passes {
-			if m.seq > last {
+			if m.passed && m.seq > last {
 				last, p = m.seq, m
 			}
 		}

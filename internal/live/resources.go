@@ -43,7 +43,7 @@ func (r *resourceRegistry) reserve(session, call string, claims []ResourceClaim,
 			continue
 		}
 		switch c.Kind {
-		case "build_output", "database", "browser_session", "file":
+		case "build_output", "database", "browser_session", "file", "block_device", "volume", "array":
 		default:
 			continue
 		}

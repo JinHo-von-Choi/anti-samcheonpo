@@ -53,3 +53,17 @@ func TestQualityCountsRealObservationAndCritique(t *testing.T) {
 		t.Fatalf("observed and reviewed work ends: %+v", v)
 	}
 }
+
+func TestCritiqueCountsOnlyWorkspaceChanges(t *testing.T) {
+	b := qualityEngine(t)
+	b.e.Root = t.TempDir()
+	changeCode(b, "../outside.go", 60)
+	changeCode(b, "small.go", 2)
+	if b.e.NeedsCritique(30) {
+		t.Fatal("outside changes counted")
+	}
+	changeCode(b, "inside.go", 33)
+	if !b.e.NeedsCritique(30) {
+		t.Fatal("inside changes lost")
+	}
+}

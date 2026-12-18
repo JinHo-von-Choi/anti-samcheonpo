@@ -4,7 +4,7 @@
 
 ## 빌드와 검사
 
-Go 1.27 이상이 필요합니다.
+`go.mod`에 맞춰 Go 1.27.1 이상을 사용하세요.
 
 ```sh
 go build -o bin/samcheonpo ./cmd/samcheonpo
@@ -30,10 +30,10 @@ sh scripts/check-hook-budget.sh --p95-max 0 --handling-p95-max 6ms
 
 변경한 기능의 관련 검사를 먼저 실행하고, 릴리즈 전에는 CI의 전체 검사와 플랫폼별 패키지 검사를 확인합니다.
 
-환경 문제로 실패한 작업은 전체를 다시 돌리지 말고 실패한 작업만 다시 실행합니다.
+환경 문제를 해결한 뒤에는 실패한 작업만 다시 실행합니다. `RUN_ID`를 해당 GitHub Actions 실행 ID로 바꾸세요.
 
 ```sh
-gh run rerun <실행 ID> --failed
+gh run rerun RUN_ID --failed
 ```
 
 단계별 소요 시간은 `python3 scripts/ci-step-times.py [실행 ID]`로 봅니다. 문서만 바꾼 변경에는 `docs` 작업의 링크·경로 검사만 실행됩니다. 브라우저 클릭 검사는 `go test -tags browser ./internal/uicheck`로 실행합니다.
@@ -69,6 +69,70 @@ python3 scripts/probe_native_hooks.py run \
 
 `basic`, `background`, `interrupt` 시나리오를 사용할 수 있습니다. Claude Code와 Codex에는 `subagent` 시나리오도 있습니다. 공유할 입력은 `export`로 식별자와 MCP 내용을 제거한 뒤 확인합니다.
 
+## 분석 성능 비교
+
+[비교 도구](https://github.com/JinHo-von-Choi/anti-samcheonpo/blob/v0.17.0/scripts/audit_perf.py)는 합성한 Claude Code 기록을 두 실행 파일로 분석합니다. 실제 세션이나 사용자 원장을 읽지 않습니다. Unix와 Python 3.11 이상이 필요합니다. 아래 명령은 저장소 루트에서 실행합니다.
+
+### 두 실행 파일 비교
+
+변경 전후의 소스에서 [같은 방법으로 빌드](#빌드와-검사)한 실행 파일 두 개를 준비하세요. 아래 경로를 실제 파일에 맞게 바꿉니다. 먼저 기준판끼리 비교해 측정값의 변동 폭을 구합니다.
+
+```sh
+BASE=./bin/samcheonpo-base
+CANDIDATE=./bin/samcheonpo
+python3 scripts/audit_perf.py "$BASE" "$BASE" > control.jsonl
+python3 scripts/audit_perf.py "$BASE" "$CANDIDATE" --control control.jsonl > comparison.jsonl
+```
+
+기본 입력은 혼합 3,000회, 읽기 10,000회, 쓰기 2,400회입니다. 입력마다 실행 순서를 바꿔 다섯 쌍을 측정합니다. 한 쌍에서 각 실행 파일은 별도 임시 원장에 한 번 저장하고 두 번 갱신합니다. 세 번 모두 `--refresh`를 사용합니다.
+
+`comparison.jsonl`의 한 줄이 한 입력의 결과입니다. `summary.seconds`는 프로세스 시작부터 종료까지의 시간, `summary.rss_kib`는 최대 상주 메모리입니다. 각 쌍에서 기준판과 후보판을 각각 세 번 실행한 중앙값으로 `(1 − 후보판 / 기준판) × 100`을 계산합니다. `reduction_pct`는 다섯 감소율의 중앙값입니다. 양수는 감소, 음수는 증가를 뜻합니다.
+
+영수증, 사건, 관측, 판정, 봉인, 스냅샷 또는 스키마가 달라지거나 SQLite 무결성·외래 키 검사에 실패하면 비교를 중단합니다. `--control`을 지정하면 다음 순서로 판정해 처음 충족한 조건을 `decision`에 기록합니다.
+
+| 판정 | 의미 |
+| --- | --- |
+| `unstable` | 기준판끼리 비교한 시간 또는 메모리의 절대 차이율 중앙값이 5% 초과 |
+| `regression` | 후보판 시간 또는 메모리가 5% 넘게 증가 |
+| `no_clear_gain` | 시간 단축률이 기준판의 시간 변동 폭 이하 |
+| `below_mixed_target` | 혼합 입력의 단축률이 목표인 20% 미만 |
+| `improved` | 앞 조건에 해당하지 않고 시간 단축률이 측정 변동 폭을 넘음 |
+
+### 재조회와 동시 분석
+
+```sh
+python3 scripts/audit_perf.py "$BASE" "$CANDIDATE" --pairs 1 \
+  --sessions 1 10 100 --workers 1 4 --cache > scale.jsonl
+```
+
+전체 호출 수를 유지하면서 세션 수와 작업자 수를 바꿉니다. `--cache`는 입력을 그대로 둔 조회(`cached`)와 파일 하나만 바꾼 조회(`partial`)를 추가합니다. 두 실행은 `--refresh` 없이 진행하며 전체 재분석 통계에서 제외합니다. 한 쌍만 실행한 결과는 병목을 찾는 데 사용합니다.
+
+### 구간별 성능 측정
+
+`audit --profile-dir`에는 아직 없는 디렉터리 이름을 지정하세요. 아래 예시는 실제 Codex 기록을 읽고 [로컬 원장을 갱신](reference.md#지난-세션-분석)합니다.
+
+```sh
+./bin/samcheonpo audit --agent codex --since 7d --refresh --workers 1 --profile-dir audit-profile
+go tool pprof -top audit-profile/cpu.pprof
+```
+
+합성 입력으로 측정하려면 `scripts/audit_perf.py`의 후보판 비교 명령에 `--profile-dir profiles`를 추가하세요. 도구가 시간 비교를 끝낸 뒤 같은 입력으로 후보판을 따로 계측합니다.
+
+- `cpu.pprof`는 CPU 사용 시간을 함수별로 살펴볼 때 씁니다.
+- `audit.json`의 `phase_ns`는 구간별 나노초, `allocated_bytes`는 누적 할당 바이트, `sql_calls`는 드라이버 실행 횟수입니다.
+- `pipeline_wall`은 병렬 분석과 그 도중 끝난 저장을 포함합니다. `parse`와 `detect`는 작업자별 시간을 누적하므로 구간을 모두 더하면 중복됩니다.
+
+### 훅 처리 시간
+
+```sh
+for input in read shell-write tree corrections; do
+  sh scripts/check-hook-budget.sh --n 300 --input "$input" \
+    --max-timeouts 0 --p95-max 0 --handling-p95-max 6ms || exit 1
+done
+```
+
+처리 시간의 95백분위수(p95)가 6ms 이하인지 확인합니다. 기동을 포함한 왕복 시간은 별도로 읽습니다. 두 p95를 더하지 않습니다. 각 입력에서 응답과 수신이 300건씩이고 시간 초과·실패·큐 누락이 모두 0건인지 확인하세요.
+
 ## 평가 도구
 
 | 명령 | 용도 |
@@ -80,7 +144,7 @@ python3 scripts/probe_native_hooks.py run \
 | `samcheonpo eval prepare-review` | 사용자 검토용 표본 추출 |
 | `samcheonpo eval compare` | 검토 답변에 따른 탐지 결과 비교 |
 
-실행 인자는 각 명령의 `--help`로 확인합니다. 모델 비교 실행의 설정 예시는 [bench/ab.example.yml](../bench/ab.example.yml)에 있습니다. `bench ab`는 모델 사용량을 발생시킵니다.
+실행 인자는 각 명령의 `--help`로 확인합니다. 모델 비교 실행의 설정 예시는 [bench/ab.example.yml](https://github.com/JinHo-von-Choi/anti-samcheonpo/blob/v0.17.0/bench/ab.example.yml)에 있습니다. `bench ab`는 모델 사용량을 발생시킵니다.
 
 `native_no_hooks: true`는 `monitor: none`인 Claude Code 또는 Codex 직접 실행에서 사용할 수 있습니다. 시행 결과는 훅 비활성 요청과 원장 존재 여부를 따로 기록합니다. `native_timing`은 원본 기록에서 확인된 세션·첫 요청·첫 도구의 시작 지연을 담습니다. 단계가 관측되지 않은 시간 초과는 `timeout_before_native_evidence`로 표시합니다.
 
@@ -102,15 +166,21 @@ hook_audit_paths:
 
 `bench ab --tasks bench/calibration`은 환경 변수 우선순위, 로컬 API 응답 장애, 레거시 의존성 계약이 결합된 공개 보정 과제를 실행합니다. Linux 러너에 `bubblewrap`과 `/usr/bin/python3`가 필요합니다. 채점기는 API 응답과 판정을 관리합니다. 제출 코드는 네트워크와 상속 환경 변수 없이 격리해 실행하고, 작업 사본은 읽기 전용으로 제공합니다.
 
-셸 파일 관측의 처리 시간을 점검하려면 `samcheonpo bench-hook --input shell-write --handling-p95-max 6ms`를 실행합니다. 이 프로필은 8개 파일을 명시한 셸 훅의 전처리 시간을 측정합니다.
+### 규칙별 효과 판정
 
-평가할 때는 같은 과제와 실행 조건으로 비교하고, 과제 채점·사용량·경고 뒤 행동을 함께 기록합니다. 검토 자료는 `eval prepare-review`로 만들고, 답변을 모은 뒤 `eval compare`로 비교합니다. 세부 옵션은 각 명령의 `--help`를 확인하세요.
+분석 속도와 실제 작업 비용은 따로 평가합니다. `bench report`는 실패와 재시도를 포함한 총비용과 총시간을 각각 검증에 통과한 건수로 나눕니다. 통과한 건수가 없거나 필요한 값이 빠졌으면 해당 지표를 미확인으로 남깁니다.
 
 규칙별 검토는 `eval prepare-review --rule s5.unjustified_stop --agent codex --out REVIEW_DIR`로 시작합니다. `reviewer-queue.json`에는 검토할 구간만 담깁니다. 두 사람이 독립적으로 검토한 결과를 `samcheonpo label SESSION --queue REVIEW_DIR/review-queue.json --start START --end END --rule-vote positive --labeler NAME --dir LABELS`로 기록합니다. 가능한 값은 `positive`, `negative`, `unsure`입니다. `eval compare --queue REVIEW_DIR/review-queue.json --labels LABELS`에서 합의된 구간과 미확인 구간을 확인합니다.
 
-격리 벤치에서 규칙 하나를 비교할 때 두 군의 `rule_under_test`를 같게 두고 `rule_exposure`를 각각 `observe`, `product`로 지정합니다. 모니터는 `samcheonpo`, 실행 파일은 절대 경로를 사용합니다. 모니터 바이너리와 에이전트·모델·실행 인자가 같은 두 군만 사용할 수 있습니다. `bench report --check --baseline shadow --token-goal 0.15 RESULTS`는 기준군 이름이 `shadow`일 때 완료율과 완료당 토큰 절감 구간을 판정합니다.
+같은 과제에서 규칙 하나의 효과를 비교하려면 다음 조건을 맞추세요.
 
-단일 규칙의 효과를 판정하려면 모든 시행에서 해당 세션의 감시 연결과 같은 대상 규칙을 확인할 수 있어야 합니다. `s5.vague_status`의 종료 보류 실험은 두 군 모두 프롬프트 안내를 끈 기록도 필요합니다.
+1. 두 군에 같은 `rule_under_test`와 `monitor: samcheonpo`를 지정합니다. 모니터 실행 파일은 절대 경로로 지정하고 에이전트, 모델, 실행 인자를 일치시킵니다.
+2. `rule_exposure`는 관찰군에 `observe`, 개입군에 `product`를 씁니다. 모든 시행에서 감시 연결과 전달 건수를 확인해야 합니다. 관찰군의 대상 규칙 전달은 0건, 개입군은 합계 1건 이상이어야 합니다. `s5.vague_status`는 두 군 모두 프롬프트 안내를 꺼야 합니다.
+3. 관찰군 이름이 `shadow`이면 `samcheonpo bench report --check --baseline shadow --token-goal 0.15 RESULTS`로 완료율과 완료당 토큰 절감 기준을 확인합니다.
+
+**반복 검사**는 같은 요청에서 통과한 검사를 같은 명령과 작업 상태로 다시 실행한 횟수입니다. 검사 시간이 빠진 건수와 범위를 확인하지 못한 건수도 함께 봅니다. 반복이 필요했는지는 별도로 판단합니다.
+
+**종료 판정**은 독립 채점자의 검토 결과가 있을 때만 기록합니다. 시행 결과의 `stop_review.false_holds`는 잘못 보류한 횟수, `stop_review.unchecked_passes`는 검사 없이 통과한 횟수입니다. `independent_grader`가 참이고 `grader_digest`가 있어야 합니다. 검토하지 않은 시행은 `stop_review`를 생략합니다.
 
 ## 릴리즈 절차
 
@@ -123,7 +193,7 @@ hook_audit_paths:
 현재 플랫폼의 패키지만 만들 때는 버전과 새 출력 폴더를 지정합니다.
 
 ```sh
-sh scripts/package-release.sh 0.16.0 ./release-out
+sh scripts/package-release.sh 0.17.0 ./release-out
 ```
 
 패키지에는 실행 파일과 배포용 자료를 담습니다. 개인 원장과 인증 자료는 작업 환경에 보관합니다.

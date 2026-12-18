@@ -167,6 +167,8 @@ type Session struct {
 	hostProc         int
 	hostStart        int64
 	codexPosted      map[string]bool
+	codexRunning     map[string]*event.Event
+	codexPolls       map[string]*event.Event
 	msgEvents        map[string]*event.Event // message id -> event holding tool-less usage
 	caps             adapter.Caps
 	judge            judge.Judge
@@ -261,6 +263,8 @@ type Session struct {
 	lastActive        time.Time
 	notifier          *notify.Notifier
 	hud               *notify.HUDManager
+	boundary          actionBoundary
+	impact            impactState
 	daemon            *Daemon // nil outside a daemon (tests, audit)
 	swarmReported     int64   // microKRW already reported to the swarm registry
 	closed            bool
@@ -745,9 +749,12 @@ func (s *Session) observe(ev *event.Event) []detect.Signal {
 	lastProgress := s.eng.St.LastProgress
 	sigs := s.eng.Observe(ev)
 	s.observeOutcome(ev)
+	s.observeVerification(ev)
 	s.notePass(ev)
 	s.checkJob()
-	s.observeVerification(ev)
+	if s.Agent == "codex" {
+		s.trackCodexProcess(ev)
+	}
 	s.annotateRequirements(ev)
 	sigs = append(sigs, s.groundedClaimSignals(ev)...)
 	if s.eng.St.LastProgress != lastProgress && s.eng.St.LastProgress == ev.Seq && detect.ExecutedVerify(ev) && ev.ExitCode != nil && *ev.ExitCode == 0 {
@@ -892,14 +899,14 @@ func (s *Session) deliver(sigs []detect.Signal) {
 				s.userMsg = append(s.userMsg, s.withLabelHint(m, v))
 			} else {
 				s.pending = append(s.pending, m)
-				s.pendingRule[m] = queuedAdvice{key: s.adviceKey(v), verdict: v.ID}
+				s.pendingRule[m] = queuedAdvice{rule: v.Rule, key: s.adviceKey(v), verdict: v.ID}
 			}
 			s.record(v, channel)
 		case v.Level >= detect.L2:
 			if attempt.Route == "advice" {
 				m := armMessage(v, intervene.Agent(v, ctx, "fact"), attempt, prescription)
 				s.pending = append(s.pending, m)
-				s.pendingRule[m] = queuedAdvice{key: s.adviceKey(v), verdict: v.ID}
+				s.pendingRule[m] = queuedAdvice{rule: v.Rule, key: s.adviceKey(v), verdict: v.ID}
 			}
 			um := intervene.User(v, ctx)
 			if attempt.Route == "user" {
@@ -1273,6 +1280,10 @@ func (s *Session) takePendingFor(hook string, ack *ackSlot) (string, string) {
 		s.pending = nil
 	}
 	if s.caps.UserMessage {
+		for _, id := range s.impact.noticeIDs {
+			s.noteIntervention(ack, id)
+		}
+		s.impact.noticeIDs = nil
 		u = strings.Join(s.userMsg, "\n\n")
 		s.userMsg = nil
 	}
@@ -1339,7 +1350,7 @@ func (s *Session) checkpoint(mid bool) []CheckResult {
 	s.checkMu.Lock()
 	defer s.checkMu.Unlock()
 	s.mu.Lock()
-	if s.closed || s.queueRejected.Load() > 0 {
+	if s.closed || s.queueRejected.Load() > 0 || s.currentBoundary() != freeAction || s.impact.waiting() {
 		s.mu.Unlock()
 		return nil
 	}
@@ -1363,7 +1374,16 @@ func (s *Session) checkpoint(mid bool) []CheckResult {
 		}
 		return skipped
 	}
-	res := s.runner.RunTaskRevision(c.MachineChecks(), mid, side, taskID, intentRevision, s.ID)
+	var runnable []contract.Check
+	var held []CheckResult
+	for _, check := range c.MachineChecks() {
+		if len(classify.Effects(check.Check)) > 0 || userOnlyCommand(check.Check) {
+			held = append(held, CheckResult{ID: check.ID, Command: check.Check, Skipped: "consequential action cannot run as an automatic check"})
+			continue
+		}
+		runnable = append(runnable, check)
+	}
+	res := append(s.runner.RunTaskRevision(runnable, mid, side, taskID, intentRevision, s.ID), held...)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.loadContract()
@@ -1836,13 +1856,14 @@ func (s *Session) pollCodexMode(final bool) {
 	}
 	// Results can arrive after PostToolUse. Correct the original stored event
 	// without observing a second command or retroactively delivering a verdict.
-	for _, ev := range s.byTool {
-		if ev.Tool != event.ToolShell || ev.CallID == "" {
+	for _, id := range s.cx.TakeExitChanges() {
+		ev := s.byTool[id]
+		if ev == nil || ev.Tool != event.ToolShell || ev.CallID != id {
 			continue
 		}
-		if code, ok := s.cx.Exits[ev.CallID]; ok && (ev.ExitCode == nil || *ev.ExitCode != code) {
+		if code, ok := s.cx.Exits[id]; ok && (ev.ExitCode == nil || *ev.ExitCode != code || ev.Background || ev.Execution == nil || ev.Execution.ExitSource != "rollout" || ev.Execution.SourceDigest != s.cx.ExitEvidence[id].SourceDigest) {
 			s.codexExit(ev)
-			s.persistEvent(ev)
+			s.updateCodexResult(ev)
 		}
 	}
 	sess.QuotaKnown = s.cx.Quota != nil
@@ -1889,6 +1910,7 @@ func (s *Session) codexExit(ev *event.Event) {
 	}
 	if s.cx != nil {
 		if c, ok := s.cx.Exits[ev.CallID]; ok {
+			previous := codexProcessID(ev)
 			ev.ExitCode = &c
 			ev.IsError = c != 0
 			ev.Background = false
@@ -1897,6 +1919,7 @@ func (s *Session) codexExit(ev *event.Event) {
 			if evidence, ok := s.cx.ExitEvidence[ev.CallID]; ok {
 				ev.Execution = &evidence
 			}
+			s.finishCodexProcess(ev, previous)
 		}
 	}
 	ev.ResultFP = fp.ResultFP(ev.ExitCode, ev.ErrFPs, ev.FailedTests)

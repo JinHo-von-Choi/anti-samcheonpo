@@ -33,7 +33,7 @@ type approvalStore struct {
 
 func approvalRequired(in CommandInput) bool {
 	switch in.Name {
-	case "agent", "request", "card", "summary", "status":
+	case "agent", "request", "card", "summary", "status", "effects":
 		return false
 	case "rollback":
 		for _, arg := range strings.Fields(in.Arg) {

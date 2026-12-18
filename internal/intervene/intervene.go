@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"embed"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"text/template"
@@ -25,10 +27,24 @@ var tmplFS embed.FS
 // Languages lists the languages messages are written in.
 var Languages = []string{lang.Korean, lang.English}
 
-var tmplsOnce = sync.OnceValue(func() map[string]*template.Template {
-	out := make(map[string]*template.Template, len(Languages))
+// Parse only the templates used by this process. Each file is independent.
+type templateSet map[string]func() *template.Template
+
+var tmplsOnce = sync.OnceValue(func() map[string]templateSet {
+	out := make(map[string]templateSet, len(Languages))
 	for _, l := range Languages {
-		out[l] = template.Must(template.New("").Option("missingkey=zero").ParseFS(tmplFS, "templates/"+l+"/*.tmpl"))
+		entries, err := tmplFS.ReadDir("templates/" + l)
+		if err != nil {
+			panic(err)
+		}
+		set := make(templateSet, len(entries))
+		for _, entry := range entries {
+			name := entry.Name()
+			set[name] = sync.OnceValue(func() *template.Template {
+				return template.Must(template.New(name).Option("missingkey=zero").Parse(RawIn(l, name)))
+			})
+		}
+		out[l] = set
 	}
 	return out
 })
@@ -329,12 +345,12 @@ func render(l, name string, d map[string]any) string {
 			break
 		}
 	}
-	t := tmplsOnce()[l].Lookup(name)
-	if t == nil {
+	load := tmplsOnce()[l][name]
+	if load == nil {
 		return ""
 	}
 	var b bytes.Buffer
-	if err := t.Execute(&b, d); err != nil {
+	if err := load().Execute(&b, d); err != nil {
 		return ""
 	}
 	return strings.TrimSpace(strings.ReplaceAll(b.String(), "<no value>", ""))
@@ -391,13 +407,7 @@ func Say(v detect.Signal, c Context) string {
 
 // Templates lists the template names (for the vocabulary check).
 func Templates() []string {
-	var out []string
-	for _, t := range tmplsOnce()[lang.Korean].Templates() {
-		if t.Name() != "" {
-			out = append(out, t.Name())
-		}
-	}
-	return out
+	return slices.Sorted(maps.Keys(tmplsOnce()[lang.Korean]))
 }
 
 // Raw returns a template's source text.

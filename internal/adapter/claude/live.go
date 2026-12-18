@@ -1,13 +1,12 @@
 package claude
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
-	"io"
 	"os"
 	"time"
 
+	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/adapter"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/event"
 	"github.com/JinHo-von-Choi/anti-samcheonpo/internal/fp"
 )
@@ -110,10 +109,10 @@ func (u *UsageTracker) Poll() ([]UsageUpdate, error) {
 		return nil, err
 	}
 	defer f.Close()
-	if _, err := f.Seek(u.Offset, io.SeekStart); err != nil {
+	rd, err := adapter.TranscriptReader(f, u.Offset)
+	if err != nil || rd == nil {
 		return nil, err
 	}
-	rd := bufio.NewReaderSize(f, 1<<20)
 	var ups []UsageUpdate
 	for {
 		line, err := rd.ReadBytes('\n')
